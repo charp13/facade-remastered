@@ -2,7 +2,7 @@
 
 As of 2026-12-24. Links and licences were checked on 2026-12-23.
 
-Facade Remastered is a free fan mod. The companies whose programs or services it uses (BreezeBlue, Alibaba, NVIDIA, Microsoft, Anthropic,
+Facade Remastered is a free fan mod. The companies whose programs or services it uses (BreezeBlue, NVIDIA, Microsoft, Anthropic,
 ElevenLabs, DeepSeek, Ollama) do not make, endorse or support it. All names belong to their owners.
 
 The project's own code and prompts are licensed under the Apache License 2.0 (see LICENSE), its stories (src/llm/data/story_cards) under CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/); both cover only our own contribution, not the characters and the story of the game that they refer to. The parts below keep their own licences.
@@ -16,8 +16,6 @@ The project's own code and prompts are licensed under the Apache License 2.0 (se
 
 ## Part A. Contained in this release
 
-The entries about Qwen, qwentts.cpp and yyjson, here and in Part B, only apply to versions with the Qwen voices. Version 1.0.0 has none.
-
 ### Breeze-TTS-2.cpp (breeze-server.exe)
 
 Copyright 2026 HoppouAI. Licensed under the Apache License 2.0 (Appendix 1).
@@ -26,17 +24,10 @@ Source: https://github.com/HoppouAI/Breeze-TTS-2.cpp, commit 4110a9fff4e47d4d1ba
 **Modified.** The Facade Remastered authors changed the source before compiling: a fixed compute graph per context size, a permanent key/value cache
 and flash attention. The changes are in src/llm/voice/engine/patch_breeze.py. MP3 support is not compiled in.
 
-### qwentts.cpp (qwen.dll)
-
-Copyright (c) 2023-2026 The omnivoice.cpp authors. MIT License (Appendix 2).
-Source: https://github.com/ServeurpersoCom/qwentts.cpp, commit f7e9ad57e01b2fb6a3f55785d683e09a19cc0153.
-Modified: the size of the context was reduced from 4096 to 1024.
-
 ### ggml (ggml.dll, ggml-base.dll, ggml-cpu.dll, ggml-cuda.dll)
 
 Copyright (c) 2023-2026 The ggml authors. MIT License (Appendix 2).
-Sources: https://github.com/ggml-org/ggml, commit 36da57138425487184aa1da2eee2cde155909c6f (with breeze-server.exe), and
-https://github.com/ServeurpersoCom/ggml, commit 9b044a1dabb929ba14444fab3fdff5ddebe067ee (with qwen.dll).
+Source: https://github.com/ggml-org/ggml, commit 36da57138425487184aa1da2eee2cde155909c6f.
 
 ggml includes these parts, also under the MIT License (Appendix 2):
 
@@ -46,11 +37,7 @@ ggml includes these parts, also under the MIT License (Appendix 2):
 ### cpp-httplib (in breeze-server.exe)
 
 Copyright (c) 2024 Yuji Hirose. All rights reserved. MIT License (Appendix 2).
-Copy in qwentts.cpp: Copyright (c) 2017 yhirose. Source: https://github.com/yhirose/cpp-httplib
-
-### yyjson (in qwentts.cpp)
-
-Copyright (c) 2020 YaoYuan <ibireme@gmail.com>. MIT License (Appendix 2). Source: https://github.com/ibireme/yyjson
+Source: https://github.com/yhirose/cpp-httplib
 
 ### NVIDIA CUDA runtime
 
@@ -86,8 +73,6 @@ These files are not part of this release. Your computer fetches them from the pl
 |---|---|---|---|
 | Breeze TTS 2 | RESONIA, INC. (BreezeBlue) | BreezeBlue Research and Non-Commercial License Agreement 1.1 (Appendix 3) | https://huggingface.co/BreezeBlue/Breeze-TTS-2 |
 | Breeze TTS 2, GGUF conversion | HoppouAI | same | https://huggingface.co/HoppouAI/Breeze-TTS-2.cpp |
-| Qwen3-TTS 12Hz 1.7B Base, 0.6B Base, Tokenizer | Alibaba Cloud, Qwen team | Apache-2.0 | https://huggingface.co/Qwen |
-| Qwen3-TTS, GGUF conversion | Serveurperso | Apache-2.0 | https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF |
 | Kokoro-82M v1.0 | hexgrad | Apache-2.0 | https://huggingface.co/hexgrad/Kokoro-82M |
 | Kokoro, ONNX conversion | taylorchu, thewh1teagle | Apache-2.0 | https://github.com/thewh1teagle/kokoro-onnx |
 

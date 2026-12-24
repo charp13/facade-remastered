@@ -70,7 +70,8 @@ function First {
   Write-Host '--- the game is not there'
   Open '--find ""'; Check 'says that the game was not found, and where to get it' ((Page 'The game was not found*') -and (Text) -like '*FacadeInstaller1.1b.exe*')
   Check 'the window is outside of the screen' ((Window).Current.BoundingRectangle.Right -lt -10000 -or (Window).Current.IsOffscreen)
-  Check 'text first, then the buttons, for a screen reader' (((Names) -join ',') -eq 'Choose the folder,Repair or remove the mod,Open the makers'' page,Look again,Cancel') ((Names) -join ',')
+  Check 'text first, then the buttons, for a screen reader' (((Names) -join ',') -eq 'Choose the folder,Repair or remove the mod,Look for a newer version,Open the makers'' page,Look again,Cancel') ((Names) -join ',')
+  Press 'Look for a newer version'; Check 'GitHub cannot be reached: says so, with a way on' ((Page 'GitHub did not answer') -and ((Names) -join ',') -eq 'Try again,Open the page,Back') ((Names) -join ','); Press 'Back'; Check 'and back to the first page' (Page 'The game was not found*')
   Press 'Look again'; Check 'looking again ends on the same page' (Page 'The game was not found*'); Press 'Cancel'; Check 'Cancel closes it' (Gone); Check 'nothing was written' (-not (Test-Path -LiteralPath $to))
 
   Write-Host '--- first installation'
@@ -98,8 +99,10 @@ function Second {
   # the launcher asks for a part
   Open '--add breeze'; Check 'a part that this computer cannot run: the usual page, says why' ((Page 'Acting voices cannot be added here. Needs an NVIDIA card*') -and (Names) -contains 'Next' -and -not (On 'Acting voices')); Press 'Back'; [void](Page 'Version*'); Press 'Close'; [void](Gone)
   Open '--add nonsense'; Check 'an unknown part: the usual page, says so' ((Page 'There is no part called *nonsense*') -and (Names) -contains 'Next'); Shut; [void](Gone)
-  Open '--add qwen'; Check 'a part that is in this installer is ticked, one that is not is explained' ((Page 'Add or remove parts') -and ((On 'Qwen voices') -or (Text) -like '*Qwen voices cannot be added here. They need an NVIDIA card*not in this installer.*')); Shut; [void](Gone)
-  Open ''; [void](Page 'Version*'); Press 'Add or remove parts'; [void](Page 'Add or remove parts'); Press 'Next'; Check 'no change: says so, and there is nothing to press' ((Page 'You changed nothing*') -and -not (Item 'Do it').Current.IsEnabled); Press 'Back'; [void](Wait { Item 'Kokoro voices' $Kind::CheckBox })
+  Open '--add qwen'; Check 'a part that is in this installer is ticked, one that is not is explained' ((Page 'Add or remove parts') -and (((Item 'Qwen voices' $Kind::CheckBox) -and (On 'Qwen voices')) -or (Text) -like '*Qwen voices cannot be added here. They need an NVIDIA card*not in this installer.*')); Shut; [void](Gone)
+  $offers = @(([IO.File]::ReadAllText("$to\util\setup\installed.json") | ConvertFrom-Json).offers)
+  Open ''; [void](Page 'Version*'); Press 'Look for a newer version'; [void](Page 'GitHub did not answer'); Press 'Back'; Check 'back to the installation' (Page 'Version*is installed.'); Press 'Add or remove parts'; [void](Page 'Add or remove parts')
+  Check 'only parts that are in this installer are shown' (($offers -contains 'qwen') -eq [bool](Item 'Qwen voices' $Kind::CheckBox) -and (Item 'Kokoro voices' $Kind::CheckBox)) ($offers -join ','); Press 'Next'; Check 'no change: says so, and there is nothing to press' ((Page 'You changed nothing*') -and -not (Item 'Do it').Current.IsEnabled); Press 'Back'; [void](Wait { Item 'Kokoro voices' $Kind::CheckBox })
   Press "I already have model files$([char]0x2026)"; Check 'the player''s own model files are found again, and as no voice was chosen, theirs is ticked' ((Page '2 model files found.*Kokoro voices are ticked now.') -and (On 'Kokoro voices') -and -not (On 'No voice model now'))
   Press 'Next'; Check 'names what will be added' (Page 'Added: Kokoro voices.*'); Press 'Do it'; Check 'and does it' ((Page 'Done' 120) -and (Test-Path -LiteralPath "$to\util\mod\llm\voice\models\kokoro-v1.0.onnx")); Press 'Close'; Check 'closed again' (Gone)
   # the voice that the settings name is taken away again

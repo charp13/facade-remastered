@@ -5,6 +5,7 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -130,6 +131,16 @@ namespace FacadeSetup {
 
     public static string Version { get { return Json.Str(Release, "version"); } }
     public static string Repo { get { return Json.Str(Release, "repo"); } }
+    public static string Page { get { return "https://github.com/" + Repo + "/releases/latest"; } }
+    /// <summary>The number of the latest version, from GitHub. Asked only when the player presses the button; nothing about them or their computer is sent. Throws when there is no answer.</summary>
+    public static string Newest() {
+      ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+      var q = (HttpWebRequest)WebRequest.Create(Fetch.Mirror != null ? Fetch.Mirror.TrimEnd('/') + "/latest" : "https://api.github.com/repos/" + Repo + "/releases/latest");
+      q.UserAgent = "facade-remastered-setup"; q.Accept = "application/vnd.github+json"; q.Timeout = q.ReadWriteTimeout = 15000;
+      string text; using (WebResponse r = q.GetResponse()) using (var s = new StreamReader(r.GetResponseStream(), Encoding.UTF8)) { var b = new char[1 << 20]; text = new string(b, 0, s.ReadBlock(b, 0, b.Length)); }
+      string v = Json.Str(Json.Parse(text), "tag_name").Trim().TrimStart('v', 'V'); Version x; if (!System.Version.TryParse(v, out x)) throw new InvalidDataException("no version in the answer");
+      return v;
+    }
     static object release; static object Release { get { return release ?? (release = Json.Parse(Res.Text("release.json"))); } }
 
     public Installer(Place at, GameFolder game, IEnumerable<string> parts, Machine pc) {

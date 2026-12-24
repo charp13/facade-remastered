@@ -143,7 +143,7 @@ namespace FacadeLauncher {
           Switch("Dark band", delegate { return "A band behind the words, so they are easy to read."; }, delegate { return S.SubBand; }, delegate(bool v) { S.SubBand = v; }, subs)),
         Rows(VoiceVolume(),
           Slide("Music and sounds", delegate { return "Everything in the game that is not a voice."; }, 0, 100, 5, delegate { return S.GameVolume; }, delegate(int v) { S.GameVolume = v; }, Percent, null)),
-        Kit.Here(m.Paths) ? Rows(VoiceModel("breeze", "Acting voices", "Marlowe and Teddy act every line."), VoiceModel("qwen", "Qwen3 voices", "The same people, plainer, on a smaller model."), VoiceModel("kokoro", "Kokoro voices", "Clear, but without emotions. They run on every PC."), MoreVoices()) : null);
+        Kit.Here(m.Paths) ? Rows(VoiceModel("breeze", "Acting voices", "Marlowe and Teddy act every line."), Kit.Built(m.Paths, "qwen") || HasVoices("qwen") ? VoiceModel("qwen", "Qwen3 voices", "The same people, plainer, on a smaller model.") : null, VoiceModel("kokoro", "Kokoro voices", "Clear, but without emotions. They run on every PC."), MoreVoices()) : null);
 
       // ---- picture
       Func<string> old = delegate { return S.Picture == "original" ? "Not for the original picture." : null; };
@@ -224,7 +224,7 @@ namespace FacadeLauncher {
     static Box Pad(params UIElement[] kids) { StackPanel s = Ui.Stack(kids); s.Margin = new Thickness(16, 14, 16, 6); return Ui.Panel(s); }
     Box Rows(params SettingRow[] r) {
       var s = new StackPanel { Margin = new Thickness(0, 4, 0, 4) };
-      foreach (SettingRow x in r) { if (s.Children.Count > 0) s.Children.Add(new Border { Height = 1, Background = Pal.B(Pal.Edge), Margin = new Thickness(16, 0, 16, 0) }); s.Children.Add(x); }
+      foreach (SettingRow x in r) { if (x == null) continue; if (s.Children.Count > 0) s.Children.Add(new Border { Height = 1, Background = Pal.B(Pal.Edge), Margin = new Thickness(16, 0, 16, 0) }); s.Children.Add(x); }
       return Ui.Panel(s);
     }
     SettingRow Row(string t, Func<string> says, FrameworkElement c, Func<string> off, Action show) { var r = new SettingRow(t, says, c, off, show); rows.Add(r); return r; }

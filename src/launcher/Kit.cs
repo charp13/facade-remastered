@@ -40,7 +40,7 @@ namespace FacadeLauncher {
     /// The parts whose programs this installation's setup.exe contains: installed.json, "offers" (Parts.Built in src/setup/Install.cs; "qwen" = the variant for this computer).
     /// What is not on the list, or no list at all, is "not in this version"; only Kokoro needs nothing from the installer itself and is always there.
     /// </summary>
-    static bool Built(Paths p, string part) {
+    public static bool Built(Paths p, string part) {
       try { object o = Json.Get(Json.Parse(File.ReadAllText(p.P(@"util\setup\installed.json"))), "offers"); return o == null ? part == "kokoro" : ((object[])o).Contains(part); } catch (Exception) { return part == "kokoro"; }
     }
     /// <summary>The card runs voices; a silent one counts as good, the installer finds out. Otherwise Qwen would run on the processor.</summary>

@@ -145,7 +145,7 @@ if ($Downloads) {        # a voice whose model files the player already has; the
   Check 'taken away again: the player''s own files are as before (content, names, times)' ($c -eq 0 -and -not (Test-Path -LiteralPath $model) -and (Same $m1 (Tree "$Work\mine")) -and (Same $h1 $h2)) "$c $last"; $owned = ''
 }
 $s = State; $s.version = '9.0.0'; [IO.File]::WriteAllText("$to\util\setup\installed.json", ($s | ConvertTo-Json -Depth 5 -Compress)); $c = Setup '--repair'; Check 'an older program does not touch a newer installation' ($c -eq 1 -and $last -like 'This program is older*9.0.0*' -and (State).version -eq '9.0.0') "$c $last"
-$s.version = '1.0.0'; [IO.File]::WriteAllText("$to\util\setup\installed.json", ($s | ConvertTo-Json -Depth 5 -Compress))
+$s.version = [string](Get-Content -LiteralPath "$base\src\setup\release.json" -Raw | ConvertFrom-Json).version; [IO.File]::WriteAllText("$to\util\setup\installed.json", ($s | ConvertTo-Json -Depth 5 -Compress))
 # an older version: one file differs, one is no longer part of the new one
 Put 'util\mod\llm\prompts\always.md' 'old'; Put 'util\mod\llm\prompts\gone.md' 'old'; Add-Content -LiteralPath "$to\util\setup\files\core.txt" "0 util\mod\llm\prompts\gone.md"
 $s = State; $s.version = '0.9.0'; $s.units.mod = 'older'; [IO.File]::WriteAllText("$to\util\setup\installed.json", ($s | ConvertTo-Json -Depth 5 -Compress))

@@ -183,7 +183,7 @@ namespace FacadeSetup {
       Place at = At; Action draw = delegate { Dispatcher.BeginInvoke(new Action(Redraw)); };
       Then(Task.Factory.StartNew(delegate { return Owned.Look(folder, at, draw, CancellationToken.None); }, TaskCreationOptions.LongRunning), delegate(Task<int> t) {
         if (t.IsFaulted) Log.Write("owned: " + t.Exception.GetBaseException()); int n = t.IsFaulted ? 0 : t.Result;
-        if (folder != null) notice = n == 0 ? "No model file that fits was found in " + folder + ". The right ones are called " + string.Join(", ", Parts.Voices.SelectMany(delegate(string p) { return Parts.Models(p, Pc); }).Select(delegate(Download d) { return d.Name; })) + "." : (n == 1 ? "One model file" : n + " model files") + " found. " + (n == 1 ? "It is" : "They are") + " used instead of a download and " + (n == 1 ? "stays where it is." : "stay where they are.") + TickFound();
+        if (folder != null) notice = n == 0 ? "No model file that fits was found in " + folder + ". The right ones are called " + string.Join(", ", Parts.Voices.Where(delegate(string p) { return Parts.Built(p, Pc); }).SelectMany(delegate(string p) { return Parts.Models(p, Pc); }).Select(delegate(Download d) { return d.Name; })) + "." : (n == 1 ? "One model file" : n + " model files") + " found. " + (n == 1 ? "It is" : "They are") + " used instead of a download and " + (n == 1 ? "stays where it is." : "stay where they are.") + TickFound();
         Redraw();
       });
     }
@@ -221,6 +221,7 @@ namespace FacadeSetup {
         Ui.M(Ui.Text("A fan mod for the game Façade (2005). The characters answer what you really say, and every evening is new. It needs your own copy of the game.", 15, Pal.Text), 0, 0, 0, 14),
         Card(Row(g.Ok ? "ok" : none ? "info" : "fail", found, Link(none ? "Choose the folder" : "Choose another folder", 6, PickGame))),
         Ui.M(Ui.Stack(Link("Repair or remove the mod", 0, PickInstalled), Lost.Length > 0 ? Ui.Text(Lost, 14, Pal.Rose) : Soft("Is it already on this computer? Show this program its folder.")), 0, 14, 0, 0),
+        Look(),
         Ui.M(Soft("Your game stays exactly as it is: the mod gets a copy in a folder of its own, and you can remove it with this program at any time. Nothing is installed before you press “Install”."), 0, 14, 0, 0),
         Ui.M(Soft("This is a free fan mod. Façade is a game by Procedural Arts."), 0, 8, 0, 0)),
         g.Ok ? B("Next", true, delegate { if (!chosen) { Want = Parts.Advice(Pc); chosen = true; } PartsPage(); }) : none ? B("Open the makers' page", true, delegate { Open(GamePage); }) : B("Choose another folder", true, PickGame),
@@ -266,7 +267,7 @@ namespace FacadeSetup {
       StackPanel parts = new StackPanel(), voices = new StackPanel(); string best = Parts.Recommended(Pc); Action redraw = PartsPage;
       Choice(voices, "No voice model now", "Grace and Trip speak with the voices of Windows, or you only read them. You can add a voice at any time.", "no download", new string[0], !Want.Any(Parts.Voices.Contains), true, delegate(bool on) { if (on) Want.RemoveAll(delegate(string p) { return Parts.Voices.Contains(p); }); Agreed = false; redraw(); });
       foreach (string[] a in About) {
-        string id = a[0]; bool voice = Parts.Voices.Contains(id), there = Have.Parts.Contains(id); string no = there ? "" : Parts.Not(id, Pc); long size = no.Length > 0 ? 0 : Demo ? DemoOwned == id ? 404000000 : DemoSize(id) : Costs(id); var good = new List<string>();
+        string id = a[0]; bool voice = Parts.Voices.Contains(id), there = Have.Parts.Contains(id); if (!there && !Parts.Built(id, Pc)) continue; string no = there ? "" : Parts.Not(id, Pc); long size = no.Length > 0 ? 0 : Demo ? DemoOwned == id ? 404000000 : DemoSize(id) : Costs(id); var good = new List<string>();
         List<Download> files = no.Length > 0 || there ? new List<Download>() : Parts.Models(id, Pc); bool mine = files.Count > 0 && (Demo ? DemoOwned == id : files.All(Owned.Has));
         if (mine) good.Add("The model is already on this PC and will be used."); else if (!Demo && files.Any(Owned.Checking)) good.Add("Found on this PC; its content is being compared.");
         if (id == best && no.Length == 0) good.Add("Recommended for this computer.");
@@ -430,9 +431,25 @@ namespace FacadeSetup {
       s.Children.Add(Ui.M(Soft("“Remove the mod” takes the mod and its copy of the game off this computer. It asks first what to do with your stageplays and settings. The game you installed it from is not touched."), 0, 14, 0, 0));
       List<string> more = Others.Where(delegate(string o) { return !o.Equals(At.Root, StringComparison.OrdinalIgnoreCase) && (Demo || State.Read(new Place(o)).Exists); }).ToList();
       if (more.Count > 0) { StackPanel m = Ui.Stack(T("The mod is on this computer more than once. Look after another one:")); foreach (string o in more) { string y = o; m.Children.Add(Link(o, 2, delegate { LookAfter(y); })); } s.Children.Add(Ui.M(m, 0, 14, 0, 0)); }
-      if (Installer.Repo.Length > 0) s.Children.Add(Link("Look for a newer version", 12, delegate { Open("https://github.com/" + Installer.Repo + "/releases"); }));
+      s.Children.Add(Look());
       bool main = !newer && (other || open || fresh);
       Show("The mod is installed here", s, main ? B(other && Have.Version.Length > 0 || fresh && !moved ? "Update" : "Go on", true, delegate { Go(false); }) : null, newer ? B("Close", true, Close) : B("Add or remove parts", !main, delegate { chosen = true; PartsPage(); }), Away("Remove the mod", Remove), newer ? null : B("Close", false, Close));
+    }
+
+    // ------------------------------------------------------------------------------------------------ a newer version
+    FrameworkElement Look() { return Ui.M(Ui.Stack(Link("Look for a newer version", 0, Ask), Soft("Asks GitHub for the number of the latest version.")), 0, 14, 0, 0); }
+    void Ask() {
+      Show("One moment", Card(Row("busy", T("Asking GitHub for the latest version."))));
+      Then(Task.Factory.StartNew(delegate { return Installer.Newest(); }), delegate(Task<string> t) { if (t.IsFaulted) Log.Write("newest: " + t.Exception.GetBaseException().Message); Latest(t.IsFaulted ? null : t.Result); });
+    }
+    /// <summary>number: what GitHub said; null = it did not answer.</summary>
+    public void Latest(string number) {
+      Version there, mine; bool newer = number != null && Version.TryParse(number, out there) && Version.TryParse(Installer.Version, out mine) && there > mine;
+      Button back = B("Back", number != null && !newer, delegate { if (Have.Exists) Already(); else FindPage(); }), page = B("Open the page", true, delegate { Open(Installer.Page); });
+      if (number == null) Show("GitHub did not answer", T("Check your internet connection and try again, or look at the page yourself."), B("Try again", true, Ask), B("Open the page", false, delegate { Open(Installer.Page); }), back);
+      else if (newer) Show("There is a newer version", Ui.Stack(Card(Row("info", T("Version " + number + " is there."), Ui.M(Soft("This program brings version " + Installer.Version + "."), 0, 4, 0, 0))),
+        Ui.M(T("Download Facade-Remastered-Setup.exe from the page and start it." + (Have.Exists ? " It updates your installation; settings, keys, stories and stageplays stay." : "")), 0, 14, 0, 0)), page, back);
+      else Show("You have the newest version", Card(Row("ok", T("There is nothing newer than version " + Installer.Version + "."))), back);
     }
 
     bool own, keys, original;

@@ -8,7 +8,8 @@ In this version they can answer **anything** you type, and every evening is writ
 - **Classic**: the game of 2005, untouched by AI
 - You choose who writes: Claude, DeepSeek, or a model on your own computer
 - You choose who speaks: acting voices on your graphics card, simpler ones for any computer, ElevenLabs, Windows voices, or subtitles only
-- Full screen in the resolution of your monitor, subtitles, a mod menu, your own prompts and stories, and a written record of every evening
+- **[Mod menu](#the-mod-menu)** in the game: press **Insert** to change moods, the story, objects and much more
+- Full screen in the resolution of your monitor, subtitles, your own prompts and stories, and a written record of every evening
 
 ![The first page of the launcher: choose how the evening goes, who writes, who speaks, and press PLAY](docs/img/launcher.png)
 
@@ -43,7 +44,7 @@ you store any, and one or two small notes of the launcher and the installer.
 | GeForce GTX 16, RTX 20 or newer, with 8 GB or more | Acting voices | 4.0 GB | They whisper, laugh, shout and interrupt |
 | Everything else: smaller or older NVIDIA cards (GTX 10 and before), AMD or Intel graphics, no graphics card | Kokoro voices | 0.4 GB | Clear, but without feeling |
 
-The acting voices need NVIDIA's driver 580 or newer. A third kind for NVIDIA cards with 4 to 6 GB (Qwen) is prepared in the sources and not in the installer yet. You can add or remove voices later by starting the installer again.
+The acting voices need NVIDIA's driver 580 or newer. You can add or remove voices later by starting the installer again.
 
 ### Who writes?
 
@@ -68,6 +69,34 @@ When nobody has said or done anything for about 20 minutes, no online service is
 Whichever you choose, **Grace and Trip are played by an AI**. Do not type anything private when an online service writes or speaks.
 The online services are for adults, and their own terms apply.
 
+## In the game
+
+| What | How |
+|---|---|
+| Walk | Arrow keys |
+| Knock, pick things up | Click the door, click the thing |
+| Talk | Type and press Enter. Interrupting is allowed |
+| Comfort, hug, kiss | Click Grace or Trip |
+| **Mod menu** | **Insert** opens and closes it |
+| Subtitles on and off | Home |
+| Full screen or window | F11 |
+
+### The mod menu
+
+![The mod menu: a page to change the moods of Grace and Trip](docs/img/mod-menu.png)
+
+Press **Insert** while you play. It works in all three versions, also without any AI, and the launcher can put it on another key.
+
+- **Characters**: moods, faces, gestures, positions and lines of Grace and Trip
+- **Story** and **Therapy & Endings**: tension, whose side they think you are on, the parts of the evening, and which ending you get. These steer the original story, so they are for Enhanced and Classic
+- **World & Objects**: move things, hand out drinks, open the door, music and sound
+- **Player**: a map of the apartment, jump to any spot, and say something without typing it in the game
+- **AI**: who writes and who speaks tonight
+- **Parameters**: every value of the game that is known, with its meaning
+- **Stageplays**, **Settings & Log**: save the evening so far, where the menu sits, and what the mod is doing
+
+It is made for experimenting and can upset the evening. That is half the fun, but keep it closed if you want to be surprised.
+
 ## Is this safe?
 
 Fair question. The honest answers:
@@ -84,12 +113,12 @@ Fair question. The honest answers:
   NVIDIA. Each has a fixed version and a SHA-256, and a file that differs is thrown away.
 - Keys for DeepSeek and ElevenLabs are encrypted for your Windows account and are only sent to the service they belong to.
 - If you choose ElevenLabs, it gets the lines that Grace and Trip speak. Claude and DeepSeek get what the table above says.
-- No telemetry, no accounts, no update checks.
+- No telemetry, no accounts, and nothing is looked up by itself. Only when you press "Look for a newer version" does the installer ask GitHub for the number of the latest version.
 
 ## Repair, update, remove
 
 - **Repair**: the page "Status" in the launcher, or "Repair" in the installer.
-- **Update**: start a newer installer. Settings, keys, prompts, stories and stageplays stay.
+- **Update**: "Look for a newer version" in the installer tells you whether there is one. Download it and start it: settings, keys, prompts, stories and stageplays stay.
 - **Remove**: start the installer again and press **Remove the mod**, or use Windows' list of installed apps. It asks before it deletes anything of yours.
   Installed in an unusual place? Press "Repair or remove the mod" on the first page and show the installer the folder.
 
