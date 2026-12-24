@@ -224,7 +224,7 @@ namespace FacadeLauncher {
     }
     static string Example(string id) {
       if (id != "script") return id == "now" ? "Jane just said that last line, to Trip." : id == "facts" ? "Right now, about 9:40 in the evening: Jane has been here about 3 minutes and stands next to Grace; nobody has a drink." : id == "idea" ? "What Jane seems to be after: the truth about the message. If it fits after answering: Grace says who it was from." : "Something that was made up for this picture.";
-      var b = new StringBuilder("THE EVENING SO FAR (they were first heard through the door):"); for (int i = 0; i < 9; i++) b.Append("\nGRACE: You tell her. He was your friend.\nTRIP: I already poured the first drink.\nJANE: is that a tuba behind the couch?");
+      var b = new StringBuilder("THE EVENING SO FAR (they were first heard through the door):"); for (int i = 0; i < 9; i++) b.Append("\nGRACE: Ask him. He knows where the key is.\nTRIP: The ice is melting. That is all I know.\nJANE: so who is winning?");
       return b.ToString();
     }
 

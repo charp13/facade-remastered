@@ -248,7 +248,7 @@ class Body(unittest.TestCase):
     def test_drinks_are_only_there_when_the_game_says_so(self):
         g = self.stage()
         self.assertIn("nobody has a drink", facts(g))
-        for t in ("It's the champagne. It's doing something to your head.", "Look at the way she's holding her glass.", "Cheers, everybody."):
+        for t in ("It's the wine. It is making you talk nonsense.", "Look at the way she's holding her glass.", "Cheers, everybody."):
             self.assertTrue(g.false_claim(t), t)
         for t in ("Let me pour you something.", "You had a nap, Trip.", "You had one job.", "You've had enough chances."):
             self.assertFalse(g.false_claim(t) and "one job" not in t and "chances" not in t, t)
@@ -326,7 +326,7 @@ class Body(unittest.TestCase):
 
     def test_the_year_is_2005(self):
         f = SG.fix_period
-        self.assertRegex(f("I think it's been waiting in the cabinet since 2017."), r"since 199\d\.")
+        self.assertRegex(f("I bet that bottle has stood there since 2017."), r"since 199\d\.")
         self.assertEqual("Until 2005 we had a cat.", f("Until 2005 we had a cat."))
         self.assertNotIn("Instagram", f("She put it on Instagram."))
         self.assertIn("app", f("What is an app?", "do you have an app for that"))
