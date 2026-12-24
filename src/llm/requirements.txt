@@ -1,0 +1,3 @@
+# Installed into util/mod/llm/venv by util/build_llm.ps1 (venv uses --system-site-packages, so the global
+# numpy, onnxruntime and pywin32 are reused and not listed here).
+anthropic==2.20.0

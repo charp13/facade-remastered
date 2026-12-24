@@ -1,0 +1,23 @@
+/build/
+/release/
+__pycache__/
+*.pyc
+
+# folders of an installation or of the game: never part of this repository
+/util/classes/
+/util/sources/
+/util/j2re1.4.2_06/
+/util/mod/
+/util/setup/
+/stageplays/
+/logs/
+/Facade Remastered.exe
+
+# made by tests and tools
+/util/test/build/
+/util/test/build-bridge/
+/src/llm/tmp/
+/notes/
+
+# keys
+*.key

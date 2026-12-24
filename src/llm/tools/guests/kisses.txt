@@ -1,0 +1,8 @@
+hey you two
+{"t":"gesture","g":"hug","to":"trip"}
+nice couch
+{"t":"gesture","g":"kiss","to":"grace"}
+i regret nothing
+{"t":"gesture","g":"kiss","to":"grace"}
+she liked it
+{"t":"gesture","g":"kiss","to":"grace"}

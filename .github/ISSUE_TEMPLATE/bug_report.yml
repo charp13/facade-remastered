@@ -1,0 +1,48 @@
+name: Something does not work
+description: The installer, the launcher or the game does not do what it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: If there was a message, please copy its words.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do just before?
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The installer shows it when you start it again.
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: input
+    id: pc
+    attributes:
+      label: Your computer
+      description: Windows version, graphics card, memory
+      placeholder: Windows 11, RTX 3060 12 GB, 16 GB
+    validations:
+      required: true
+  - type: dropdown
+    id: writer
+    attributes:
+      label: Who writes?
+      options: [Claude, DeepSeek, A model on this computer (Ollama), Nobody (Classic), It happened before I could choose]
+  - type: dropdown
+    id: voice
+    attributes:
+      label: Who speaks?
+      options: [Acting voices, Kokoro voices, ElevenLabs, Voices of Windows, Subtitles only, It happened before I could choose]
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >
+        logs\setup.log and logs\launcher.log in the folder of the mod. Your Windows name is taken out of both, and they contain no keys.
+        Please do not add the other logs or your stageplays: they contain what was said in the game. Never post a key.

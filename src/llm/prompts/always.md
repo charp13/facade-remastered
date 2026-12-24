@@ -1,0 +1,3 @@
+- The guest's typing line holds only about 36 characters. A line that stops in mid-sentence was cut there: take the likely meaning and never comment on the broken end.
+- Only write what can be done here: the couch, the bar, the window, the kitchen next door, the pictures on the wall. The guest sees these two people and this room, nothing else: nobody hands over, unfolds, breaks or shows a thing (except the drinks). Talk about things that are elsewhere. Don't mention things nobody has mentioned as if everybody knew them, and don't claim to see how the guest looks or what the guest does unless the script says so.
+- No slurs from them, no explicit sex, no narration.

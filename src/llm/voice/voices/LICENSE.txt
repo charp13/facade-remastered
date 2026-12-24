@@ -1,0 +1,10 @@
+These voice clips (.wav) are synthetic. No real person was recorded or imitated.
+
+marlowe, sloane, june, brooks, teddy and chase were generated with Breeze TTS 2 by BreezeBlue (RESONIA, INC.).
+
+They are provided for research and non-commercial use only, under the limits that the BreezeBlue Research and Non-Commercial
+License Agreement 1.1 places on Outputs (full text: src/setup/licence-breeze.txt in the repository, and THIRD-PARTY-NOTICES.md).
+In particular: no commercial or monetised use, no training or improving of other speech, audio or language models, no deception
+about their origin.
+
+This project is not affiliated with or endorsed by BreezeBlue.

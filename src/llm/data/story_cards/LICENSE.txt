@@ -1,0 +1,8 @@
+The stories in this folder (all .json files)
+
+Copyright 2026 The Facade Remastered authors
+
+Licensed under Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0):
+https://creativecommons.org/licenses/by-nc/4.0/
+
+This covers only our own contribution, not the characters and the story of the game.

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- a speech bubble; data-min = leave this out below that size in pixels -->
+  <rect width="64" height="64" rx="12" fill="#1f2226"/>
+  <path d="M18,13 L46,13 Q53,13 53,20 L53,37 Q53,44 46,44 L32,44 L21,54 L21,44 L18,44 Q11,44 11,37 L11,20 Q11,13 18,13 Z" fill="#86b6f6"/>
+  <circle cx="22" cy="28.5" r="3.4" fill="#1f2226" data-min="20"/>
+  <circle cx="32" cy="28.5" r="3.4" fill="#1f2226" data-min="20"/>
+  <circle cx="42" cy="28.5" r="3.4" fill="#1f2226" data-min="20"/>
+</svg>

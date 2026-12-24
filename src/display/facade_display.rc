@@ -1,0 +1,21 @@
+#include <winver.h>
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+FILETYPE VFT_DLL
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "ProductName", "Facade Remastered display"
+      VALUE "FileDescription", "Facade Remastered - display layer (passes DirectInput on to Windows)"
+      VALUE "OriginalFilename", "DINPUT8.dll"
+      VALUE "FileVersion", "1.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

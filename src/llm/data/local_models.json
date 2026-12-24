@@ -1,0 +1,46 @@
+{
+  "gemma4:12b": {
+    "verdict": "The best of the tested ones: quick, funny and moving. Next to the acting voices it needs 16 GB of graphics memory.",
+    "first_s": 1.3,
+    "drama": "The only tested one that can really run the drama: quick, sensible, and it notices what you do.",
+    "directs": true
+  },
+  "HammerAI/neuraldaredevil-abliterated:latest": {
+    "verdict": "Fast and lively, and it goes along with everything. Now and then it mixes things up.",
+    "first_s": 1.7,
+    "drama": "Loses track of the evening, so it follows tonight's story card and only judges what you are after."
+  },
+  "huihui_ai/gemma-4-abliterated:latest": {
+    "verdict": "Small and quick. Good banter, but the story stays on the surface.",
+    "first_s": 1.8,
+    "drama": "Too small to lead alone: it follows tonight's story card and only judges what you are after."
+  },
+  "gemma4:latest": {
+    "verdict": "Small and quick. Good banter, but the story stays on the surface.",
+    "first_s": 1.8,
+    "drama": "Too small to lead alone: it follows tonight's story card and only judges what you are after."
+  },
+  "llama3:latest": {
+    "verdict": "Easy to follow but plain: the same reactions again and again, few jokes.",
+    "first_s": 1.6,
+    "drama": "Loses track of the evening, so it follows tonight's story card and only judges what you are after."
+  },
+  "qwen3.5:9b": {
+    "verdict": "Cheeky and chaotic. Often misunderstands who means what.",
+    "first_s": 1.2,
+    "drama": "Good ideas, but mixes up who knows what, so it follows tonight's story card."
+  },
+  "mistral:latest": {
+    "verdict": "Short, dry answers. Makes things up and often misses the point.",
+    "first_s": 1.6,
+    "drama": "Vague, so it follows tonight's story card and only judges what you are after."
+  },
+  "huihui_ai/deepseek-r1-abliterated:latest": {
+    "verdict": "Talks past you. Better choose another one.",
+    "first_s": 1.0,
+    "drama": "Mixes people up, so it follows tonight's story card."
+  },
+  "deepseek-r1:14b": {
+    "drama": "Good ideas, but wants to end every evening early, so it follows tonight's story card."
+  }
+}

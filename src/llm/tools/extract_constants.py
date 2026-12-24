@@ -1,0 +1,137 @@
+"""Extract the discourse-act constants from the game's classes and write src/llm/data/datypes.json.
+
+    python src/llm/tools/extract_constants.py [--classes util/classes] [--out src/llm/data/datypes.json]
+
+Reads: facade.util.DAType (eDAType_*, every eDA*Param_*, eDrink_*) and facade.util.SpriteID.
+The output maps the `group:name` strings used in the model's JSON schema to the real ints, and carries the
+type -> parameter validity table that the sidecar enforces (and that Java's vetoes mirror, spec §5).
+"""
+import argparse
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from class_consts import read_int_constants  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC_LLM = os.path.dirname(HERE)
+MOD_ROOT = os.path.dirname(os.path.dirname(SRC_LLM))
+
+# eDA<X>Param_ prefix -> schema group name
+PARAM_GROUPS = [
+    ("eDAExpressParam_", "express"),
+    ("eDAStoryTopicParam_", "storyTopic"),
+    ("eDABeatRefParam_", "beatRef"),
+    ("eDACharParam_", "char"),
+    ("eDASatelliteTopicParam_", "satellite"),
+    ("eDAObjectParam_", "object"),
+    ("eDAExplAdvParam_", "explAdv"),
+    ("eDAMiscKeywordParam_", "keyword"),
+    ("eDAMiscWhatWhereParam_", "wh"),
+    ("eDAMiscParam_", "misc"),
+]
+EXPLBIG_VERBS = ("loves", "hates", "cheating")
+
+# DA types the model may produce (ARCH §3.5 / PLAN §3.3): NLU-sourced types only. Not offered: GeneralExcl (2, never
+# produced by the NLU), Hug/Comfort/Kiss (16-18, gestures), PhysicallyFavor/Leave*/Uncoop* (35-41), Timeout (42),
+# and the reaction-layer / internal types 44-53.
+NLU_TYPES = ["Agree", "Disagree", "PositiveExcl", "NegativeExcl", "Express", "MaybeUnsure", "DontUnderstand",
+             "Thank", "ApologizeExcuseMe", "ReferTo", "Praise", "Criticize", "Ally", "Oppose", "Flirt", "Intimate",
+             "HowAreYou", "AreYouOkay", "Support", "Explain", "ExplainNot", "Advice", "AdviceNot", "ExplBig",
+             "ExplBigNot", "Pacify", "Greet", "GetAttention", "Goodbye", "Misc", "Inappropriate",
+             "SystemDoesntUnderstand"]
+
+# type -> allowed param groups per slot ("required" = p1 must be present)
+VALIDITY = {
+    "Express": {"p1": ["express"], "p2": [], "p3": [], "required": True},
+    "ReferTo": {"p1": ["object", "satellite", "beatRef", "storyTopic", "keyword"], "p2": ["wh"], "p3": [],
+                "required": True},
+    "Explain": {"p1": ["explAdv"], "p2": [], "p3": [], "required": True},
+    "ExplainNot": {"p1": ["explAdv"], "p2": [], "p3": [], "required": True},
+    "Advice": {"p1": ["explAdv"], "p2": [], "p3": [], "required": True},
+    "AdviceNot": {"p1": ["explAdv"], "p2": [], "p3": [], "required": True},
+    "ExplBig": {"p1": ["explBig"], "p2": ["person"], "p3": ["person"], "required": True},
+    "ExplBigNot": {"p1": ["explBig"], "p2": ["person"], "p3": ["person"], "required": True},
+    "Misc": {"p1": ["misc"], "p2": [], "p3": [], "required": True},
+}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--classes", default=os.path.join(MOD_ROOT, "util", "classes"))
+    ap.add_argument("--out", default=os.path.join(SRC_LLM, "data", "datypes.json"))
+    a = ap.parse_args()
+
+    da = read_int_constants(a.classes, "facade.util.DAType")
+    sprites = read_int_constants(a.classes, "facade.util.SpriteID")
+
+    types = {}
+    params = {g: {} for _, g in PARAM_GROUPS}
+    params["explBig"] = {}
+    params["person"] = {}
+    drinks = {}
+    special = {}
+    for name, val in da:
+        if name.startswith("eDAType_"):
+            n = name[len("eDAType_"):]
+            if n not in ("NULL", "LAST"):
+                types[n] = val
+            continue
+        if name.startswith("eDrink_"):
+            n = name[len("eDrink_"):]
+            if not n.startswith(("first", "last")):
+                drinks[n] = val
+            continue
+        if name.startswith("eDAExplBigParam_"):
+            n = name[len("eDAExplBigParam_"):]
+            if n in ("NOT", "LAST"):
+                continue
+            (params["explBig"] if n in EXPLBIG_VERBS else params["person"])[n] = val
+            continue
+        for prefix, group in PARAM_GROUPS:
+            if name.startswith(prefix):
+                n = name[len(prefix):]
+                if n in ("FIRST", "LAST"):
+                    break
+                if group == "misc" and n in ("NOPARAM", "NOITREF"):
+                    special[n] = val
+                elif group == "explAdv" and n == "NOT":
+                    special["explAdvNOT"] = val
+                else:
+                    params[group][n] = val
+                break
+
+    missing = [t for t in NLU_TYPES if t not in types]
+    if missing:
+        raise SystemExit("DAType is missing expected types: %s" % missing)
+
+    sprite_map = {}
+    for name, val in sprites:
+        if name in ("eSpriteID_grace", "eSpriteID_trip", "eSpriteID_player", "eSpriteID_NOTASPRITE"):
+            sprite_map[name[len("eSpriteID_"):]] = val
+
+    data = {
+        "_comment": "Generated by src/llm/tools/extract_constants.py from util/classes (facade.util.DAType, "
+                    "facade.util.SpriteID) with javap -constants. Do not edit by hand.",
+        "types": types,
+        "nlu_types": NLU_TYPES,
+        "params": params,
+        "special": special,
+        "sprites": sprite_map,
+        "drinks": drinks,
+        "validity": VALIDITY,
+        "addressee": {"grace": sprite_map.get("grace", 0), "trip": sprite_map.get("trip", 1),
+                      "none": sprite_map.get("NOTASPRITE", -1)},
+    }
+    os.makedirs(os.path.dirname(a.out), exist_ok=True)
+    with open(a.out, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, indent=1, sort_keys=False)
+        f.write("\n")
+    n_params = sum(len(v) for v in params.values())
+    print("wrote %s: %d DA types, %d params in %d groups, %d drinks" % (a.out, len(types), n_params, len(params),
+                                                                       len(drinks)))
+
+
+if __name__ == "__main__":
+    main()

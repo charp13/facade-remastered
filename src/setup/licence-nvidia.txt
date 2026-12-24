@@ -1,0 +1,18 @@
+NVIDIA CUDA Toolkit End User License Agreement
+
+The installer fetches two files from NVIDIA's own server (developer.download.nvidia.com, CUDA 13.0.2):
+cublas64_13.dll, cublasLt64_13.dll.
+
+You receive them directly from NVIDIA, under NVIDIA's terms. The complete text:
+
+    https://docs.nvidia.com/cuda/eula/index.html
+
+A copy of the licence file from the package is kept beside the files (util\mod\llm\voice\bin\LICENSE-NVIDIA.txt).
+
+Among other things, the terms say:
+- the agreement can only be accepted by an adult;
+- if you do not agree, do not download or use the files;
+- the files may not be taken apart (reverse engineered), sold, or passed on by themselves;
+- NVIDIA gives no warranty and is not liable.
+
+Without these files the voices can still run on the processor (Kokoro, or Qwen on the processor).
