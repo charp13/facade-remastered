@@ -203,6 +203,9 @@ def _responder(p):
 
 
 def _answer_recorded(server, req, p):
+    if server.scene is not None:        # a Remastered evening: the recordings of 2005 stay silent
+        req.emit_final([], "none")
+        return
     corpus = server.corpus
     if not corpus or not corpus.loaded:
         server.set_error("no-corpus")

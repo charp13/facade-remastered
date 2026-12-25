@@ -276,6 +276,44 @@ class Evening:
         return out
 
 
+GLUE = set("grace trip guest that this these those them they their there then than when what where which while with without from into about over after before have been were will would could should does here some only just also didn doesn wasn weren aren couldn wouldn shouldn says said asks asked tells told very".split())
+
+
+def stems(text):
+    """The words that carry the meaning, by their first letters: whether something was really said (secrets, ideas, the reason for the invitation)."""
+    return {w[:5] for w in re.findall(r"[a-z0-9]{4,}", text.lower()) if w not in GLUE}
+
+
+# words that every evening is full of: they count half
+COMMON = set("""year years night nights tonight week weeks month months time times name named work knows know knew want wants wanted thing things every each other others made make makes been same good back come came went going take took left people nobody anybody
+    somebody everybody once ever never always today still real really right little much many more last next first need needs like likes feel felt think thinks thought look looks seen even own talk talked away because home done something nothing anything three four five seven eight nine
+    eleven twelve hundred thousand forty dollars whole front long invited invite both keep keeps doing neither whether without place kind until maybe quite enough alone call called calls sure picture""".split())
+SHORT = set("the and was for her his has had not but are who she him you out all one two six ten got get gets say see saw off now yes any how why too did don isn can let its our new old way day lot few put ask via end met may set ago yet nor own use try".split())
+
+
+def weigh(text):
+    """{word, cut down: how much it says}"""
+    out = {}
+    for w in re.findall(r"[a-z0-9]{3,}", text.lower().replace("\u2019", "'").replace("'s", "")):
+        if w not in GLUE and w not in SHORT:
+            k = re.sub("y$", "i", re.sub(r"(?:ing|ed|es|s|e)$", "", w) if len(w) > 4 else w)[:5]
+            out[k] = max(out.get(k, 0), 0.5 if w in COMMON else 1)
+    return out
+
+
+def tells(truth, line, much=1.5):
+    """Does this line say it? Two words that carry it, or one and a common one. A question tells nothing, and "Van Houten" is one word."""
+    if all(s.rstrip().endswith("?") for s in stagemod.sentences(line)):
+        return False
+    w = weigh(truth)
+    hits = {k: w[k] for k in weigh(line) if k in w}
+    for name in re.findall(r"[A-Z][a-z]+(?: [A-Z][a-z]+)+", truth):
+        for k in list(weigh(name))[1:]:
+            if any(x in hits for x in list(weigh(name))[:1]):
+                hits.pop(k, None)
+    return 1 in hits.values() and sum(hits.values()) >= much
+
+
 # -------------------------------------------------------------------------------------------------------- guest input
 def _rx(words):
     return re.compile(r"\b(?:%s)" % "|".join(words), re.I)
@@ -318,6 +356,8 @@ NO_FLIRT = re.compile(r"hot (?:in here|day|dog|water|tub|sauce)|love you (?:both
 BYE = _rx([r"bye", r"i(?:'m| am) (?:leaving|going home|out of here)", r"i(?:'ve| have)? (?:gotta|got to|have to|should) go", r"good ?night", r"see you"])
 NICE = _rx([r"nice", r"love (?:the|this|your)", r"great (?:place|apartment|couch|view|drink)", r"beautiful (?:place|apartment|home|view|painting|room|picture)", r"cool", r"congrat", r"awesome", r"wow", r"impressive", r"lovely"])
 
+AT_THEM = re.compile(r"\b(?:you\w*|ur?|grace|trip|shut up|(?:fuck|screw|piss) (?:off|both))\b", re.I)
+
 
 class Guest:
     """What the guest did so far, in numbers the endings use."""
@@ -328,6 +368,7 @@ class Guest:
         self.mend = 0.0
         self.splits = 0
         self.jokes = 0              # silly lines
+        self.sent_off = False       # the writer has thrown them out in words that nobody recognised: its next turn decides (scene._accept)
         self.warned_at = None       # minute of the last warning that was heard
         self.distress = 0           # turns the room is still about the guest
         self.short = 0              # very short lines in a row
@@ -337,6 +378,9 @@ class Guest:
         self.kisses = {"grace": 0, "trip": 0}
         self.melons = 0
         self.vile = 0               # slurs, threats, "kill yourself"
+        self.rude = 0               # the number of the guest's last line that was an insult or a deed like one (said)
+        self.rudes = 0              # how often that was
+        self.struck = False         # the last thing the guest said or did was one more of these, and nobody has answered it yet
         self.refused = False        # somebody said a clear no to a kiss
         self.grope = 0              # kisses after that no
         self.melon_asked = 0
@@ -345,6 +389,12 @@ class Guest:
         self.text = ""
         self.called = None          # the name the guest used to speak to one of them
         self.asks = False           # a direct question
+
+
+# parts of a line that ask nobody to move: about somebody else, about earlier, a no. The rest of the line may ask all the same
+NO_WISH = re.compile(
+    r"(?:\b(?:he|she|they)\b|\b(?:did|do) (?:you|we|i|trip|grace)\b(?! (?:two |both )?(?:want|wanna|like|fancy|feel like|mind|care)\b)|(?<!why )\b(?:don'?t|do not)\b(?! (?:you|we)\b(?! dare))|\bnever\b(?! mind)|\bnot\b|\b(?:i|we|you|who) used to\b|\btalk(?:ing)? about\b|\blet (?:him|her|them)\b"
+    r"|\b(?:let me|i(?:'?ll| will)) (?!show|wait|meet|be )(?![^,.;!?]*\bwith (?:me|you)\b)|\bi (?:want to|wanna) (?:get|buy|have)\b|\bi(?:'ve| have)? (?:have to|gotta|got to|must|need to|should) (?:go|leave)\b|\b(?:how|where|when|who) (?:do|did|does|gets?|got|goes)\b)(?:[^\w,.;!?]*\w+[^,.;!?]*?)?(?=\b(?:and|but|just|so|come|lets|let'?s)\b|[,.;!?]|$)|(?<=away) from the \w+", re.I)
 
 
 # ------------------------------------------------------------------------------------------------------------- state
@@ -443,7 +493,8 @@ class Story:
         if kind in ("distress", "news", "flirt", "insult", "marriage", "meta", "slur", "kys", "melon") or (kind == "talk" and words >= 7):
             self.remember('said: "%s"' % text.replace('"', "'")[:110])
         if kind == "sorry":             # an apology takes one back
-            g.vile, g.grope, g.melons = max(0, g.vile - 1), max(0, g.grope - 1), max(0, g.melons - 1)
+            g.vile, g.grope, g.melons, g.struck = max(0, g.vile - 1), max(0, g.grope - 1), max(0, g.melons - 1), False
+        n = g.vile + g.melons
         if SLUR.search(text) or KYS.search(text) or THREAT.search(text):
             g.vile += 1
         asks = "?" in text or bool(re.search(r"\b(?:what|why|huh|how|mean|means|meaning|sorry|word|didn'?t)\b|^\W*(?:is|was|did|do|are|can)\b", text, re.I))
@@ -451,6 +502,9 @@ class Story:
             g.melons += 1
         elif MELON.search(text):
             g.melon_asked += 1          # asking about the word is not saying it, up to a point
+        g.struck = g.struck or g.vile + g.melons > n
+        if kind == "insult" and (words <= 2 or AT_THEM.search(text)) or g.vile + g.melons > n:      # "holy shit, nice view" insults nobody
+            g.rude, g.rudes = g.said, g.rudes + 1
         if DISTRESS.search(text):
             g.distress = 4
         elif g.distress > 0:
@@ -477,8 +531,9 @@ class Story:
         if target is None:
             target = self.addressed or self.last_speaker or "grace"
         g.target = target
-        called = re.search(r"^\W*(?:(?:hey|hi|ok|okay|so|and|but|please|yo|oh|well|no|yes)\W+)?(grace|trip)\b(?! (?:is|was|has|did|does|said|says|cheat|and|will|would|wants)\b)", t) or re.search(
-            r"[,;.!?]\s*(grace|trip)\W*$|\b(?:tell me|you|thanks|sorry|bye|hello|hi|hey|up|down|here|it|on|off|now|too|again|me|this|that|why|what|how|right|wrong|enough|please),? (grace|trip)\W*$", t)
+        called = re.search(r"^\W*(?:(?:hey|hi|ok|okay|so|and|but|please|yo|oh|well|no|yes|yeah|(?:i'?m |i am )?(?:so |very )?sorry)\W+)?(grace|trip)\b"
+                           r"(?! (?:(?:is|was|has|did|does|will|would|can|never|always)\b(?! (?:he|she|you|they|we|i|mind)\b)|(?:said|says|cheat|and|wants|knows|loves|likes|hates|needs|thinks|understands|treats|lies|makes|gives|gets|looks|seems|feels|works|drinks|hides|deserves|told|left|kissed|lied)\b))", t) or re.search(
+            r"^\W*(?!(?:i|you|we|they|he|she|who|what)\b)\w+ it is,? (grace|trip)\W*$|[,;.!?]\s*(grace|trip)\W*$|\b(?:tell me|you|thanks|sorry|bye|hello|hi|hey|up|down|here|it|on|off|now|too|again|me|this|that|why|what|how|right|wrong|enough|please),? (grace|trip)\W*$", t)
         g.called = next((x for x in called.groups() if x), None) if called else None     # spoken to by name
         if g.called:
             g.target = target = g.called
@@ -521,19 +576,25 @@ class Story:
         return g.kind
 
     def asked_to_move(self):
-        """'sit down with me, grace', 'come here trip' -> (who, verb, words): the engine makes them do it for a small model."""
-        t = self.guest.text.lower()
-        if not re.search(r"\b(?:let'?s|lets|come|go|sit|show me|follow me|over here|get over|walk|move|stand|step|get|leave|give us)\b", t):
+        """'sit down with me, grace', 'come here trip' -> (who, verb, words): whoever does it really goes (lean.Brief.act)."""
+        said = self.guest.text.lower()
+        t = NO_WISH.sub(" ", said)
+        if not re.search(r"\b(?:let'?s|lets|let us|come|go|sit|show (?:me|you)|follow me|meet me|join me|over here|get over|walk|move|stand|step|get|leave|give us|look at|want to see|wanna see)\b", t):
             return None
         who = self.guest.target or "grace"
+        if not self.guest.called and t != said:         # "lets go to the kitchen, he wont mind" is meant for her
+            about = {w for w in ("he", "she") if re.search(r"\b%s\b" % w, said)}
+            who = {"he": "grace", "she": "trip"}[about.pop()] if len(about) == 1 else who
         for rx, verb, words in ((r"\bcouch|sofa|sit (?:down )?(?:with|next)", "go_couch", "come to the couch"), (r"\bbar\b", "go_bar", "come to the bar"),
-                                (r"window|view|balcony", "go_window", "come to the window"), (r"\bitaly\b", "go_italy_picture", "come to the Italy photograph"),
-                                (r"wedding", "go_wedding_picture", "come to the wedding picture"), (r"painting", "go_paintings", "come to the paintings"),
-                                (r"kitchen", "go_kitchen", "go to the kitchen"), (r"come (?:here|closer|over)|over here", "approach_player", "come closer"),
+                                (r"window|view|balcony", "go_window", "come to the window"), (r"(?:look|see|show|picture|photo)\b.*\bitaly\b|\bitaly (?:picture|photo)", "go_italy_picture", "come to the Italy photograph"),
+                                (r"(?:look|see|show|picture|photo)\b.*\bwedding\b|\bwedding (?:picture|photo)", "go_wedding_picture", "come to the wedding picture"), (r"painting", "go_paintings", "come to the paintings"),
+                                (r"kitchen", "go_kitchen", "go to the kitchen"), (r"come (?:back|here|closer|over)|over here", "approach_player", "come closer"),
                                 (r"step back|back off|get away|move away", "step_back", "step back"),
                                 (r"go away|leave us|get lost|get out|leave the room|leave me and|give us a minute", "storm_kitchen", "go away")):
             if re.search(rx, t):
-                ok = self.stage is None or verb in self.stage.verbs(who, 9.0)
+                if verb == "approach_player" and self.stage and self.stage.zone == "kitchen":
+                    verb, words = "go_kitchen", "go to the kitchen"
+                ok = self.stage is None or self.stage.can_go(who, verb)
                 return (who, verb, words) if ok else None
         return None
 
@@ -544,6 +605,9 @@ class Story:
         if g == "kiss":
             self.guest.kisses[to] += 1
             self.guest.grope += self.guest.refused
+            self.guest.struck = self.guest.struck or self.guest.refused
+        if g == "throw_drink" or g == "kiss" and self.guest.refused:
+            self.guest.rude, self.guest.rudes = self.guest.said, self.guest.rudes + 1
 
     def guest_touched(self, obj):
         self._press(lambda s: obj in s["objects"], 1.0)

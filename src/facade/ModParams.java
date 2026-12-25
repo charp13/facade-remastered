@@ -226,7 +226,7 @@ public final class ModParams {
   private static void buildBeat(ArrayList l) {
     String g = G_BEAT;
     addEnum(l, T_BEAT_STATUS, "Status", "BeatStatusWME.status", g, "Beat status",
-        "5 = completed makes Trip succeed the beat; 6 = aborted (with abort reason) should fail it (unverified).",
+        "Set by the game: 5 when a scene is done, 6 when it is dropped. Changed by hand, the same scene begins again; to move on use the Story page.",
         ACCESS_EDITABLE, ModGame.RISK_MODERATE, E_BSTAT_V, ModGame.BEAT_STATUS_NAMES);
     addEnum(l, T_BEAT_STATUS, "AbortReason", "BeatStatusWME.abortReason", g, "Abort reason",
         "Reason reported when the beat is aborted.", ACCESS_EDITABLE, ModGame.RISK_MODERATE, E_ABORT_V, ModGame.ABORT_REASON_NAMES);
@@ -257,7 +257,7 @@ public final class ModParams {
 
   private static void buildMood(ArrayList l, int target, String who, String g) {
     String k = who + ".MoodWME.";
-    addEnum(l, target, "Type", k + "type", g, "Mood type", "Drives face and body performance. Prefer ModMood.lock; the game overwrites raw edits.",
+    addEnum(l, target, "Type", k + "type", g, "Mood type", "Drives face and body performance. The game overwrites raw edits; to keep a mood use 'Hold' on the Characters page.",
         ACCESS_EDITABLE, ModGame.RISK_SAFE, E_MOOD_V, ModGame.MOOD_TYPE_NAMES);
     addEnum(l, target, "Strength", k + "strength", g, "Mood strength", "0 barely .. 3 high.",
         ACCESS_EDITABLE, ModGame.RISK_SAFE, E_STR_V, ModGame.MOOD_STRENGTH_NAMES);

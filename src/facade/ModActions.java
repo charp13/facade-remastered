@@ -19,8 +19,7 @@ import facade.characters.wmedef.UserTestWME;
  * Catalog methods are EDT-safe (pure reflection; the dialog catalog is built on first use, ~100 ms).
  * Action methods are EDT-safe: they validate, enqueue themselves and return "Queued: ...".
  *
- * Direct animation pushes (sayLine, gesture, expressions) replace ABL's action on that layer; if a beat is
- * using it, one cuts the other off (moderate). The UserTestWME hooks run the characters' own behaviours (safe).
+ * Direct animation pushes (sayLine, expressions) replace ABL's action on that layer; ABL is not told (moderate). The UserTestWME hooks run the characters' own behaviours (safe).
  */
 public final class ModActions {
 
@@ -340,8 +339,8 @@ public final class ModActions {
   // ---------------------------------------------------------------- actions
 
   /**
-   * Pushes a dialog line (layer 7) for Grace/Trip. Moderate: best while the character is idle; ABL does not
-   * know the line played (audio/stageplay logging unverified).
+   * Pushes a dialog line (layer 7) for Grace/Trip. Refused while the character is speaking: the game would wait for ever for the
+   * end of the line that is replaced (ModPushDialog). ABL does not know the line played.
    */
   public static String sayLine(final int charId, final int scriptId) {
     if (!ModGame.validActor(charId)) return "Character must be Grace (0) or Trip (1)";
@@ -355,19 +354,23 @@ public final class ModActions {
     }
     String live = ModGame.requireLive();
     if (live != null) return live;
-    try {
-      Object[] args = new Object[] { new Integer(scriptId), new Integer(-1), new Integer(-1), new Integer(-1) };
-      ModEngine.beforeNativeWrite();
-      if (charId == ModGame.GRACE) new facade.primact.PushGraceDialogAnimation().execute(args);
-      else new facade.primact.PushTripDialogAnimation().execute(args);
-      DialogLine d = findDialog(charId, scriptId);
-      return ModGame.charName(charId) + ": \"" + (d == null ? "#" + scriptId : d.text) + "\"";
-    } catch (Throwable t) {
-      return "Say line failed: " + t;
-    }
+    ModEngine.beforeNativeWrite();
+    String no = ModAbl.ask(charId, new ModEngine.Query() {
+      public Object query() { // on the character's own thread, so that no line of the game comes in between (see ModPushDialog)
+        if (facade.primact.ModPushDialog.speaking(charId)) return "Not now: " + ModGame.charName(charId) + " is speaking; try again when the line is over";
+        Object[] args = new Object[] { new Integer(scriptId), new Integer(-1), new Integer(-1), new Integer(-1) };
+        if (charId == ModGame.GRACE) new facade.primact.PushGraceDialogAnimation().execute(args);
+        else new facade.primact.PushTripDialogAnimation().execute(args);
+        return null;
+      }
+    });
+    if (no != null) return no;
+    if (ModDialogTap.isBlocked()) return "Not played: the recordings of 2005 stay silent in a Remastered evening";
+    DialogLine d = findDialog(charId, scriptId);
+    return ModGame.charName(charId) + ": \"" + (d == null ? "#" + scriptId : d.text) + "\"";
   }
 
-  /** Plays an arm gesture hold script (bodyPart 0 armL, 1 armR, 2 both). Safe-moderate. */
+  /** Plays an arm gesture hold script (bodyPart 0 armL, 1 armR, 2 both) with the character's own DoGesture. Safe-moderate. */
   public static String gesture(final int charId, final int scriptId, final int bodyPart) {
     if (!ModGame.validActor(charId)) return "Character must be Grace (0) or Trip (1)";
     if (bodyPart < 0 || bodyPart > 2) return "Body part must be 0..2";
@@ -381,22 +384,12 @@ public final class ModActions {
     }
     String live = ModGame.requireLive();
     if (live != null) return live;
-    try {
-      Object[] args = new Object[] { new Integer(scriptId) };
-      ModEngine.beforeNativeWrite();
-      if (charId == ModGame.GRACE) {
-        if (bodyPart == 0) new facade.primact.DoGraceArmLGesture().execute(args);
-        else if (bodyPart == 1) new facade.primact.DoGraceArmRGesture().execute(args);
-        else new facade.primact.DoGraceArmsBothGesture().execute(args);
-      } else {
-        if (bodyPart == 0) new facade.primact.DoTripArmLGesture().execute(args);
-        else if (bodyPart == 1) new facade.primact.DoTripArmRGesture().execute(args);
-        else new facade.primact.DoTripArmsBothGesture().execute(args);
-      }
-      return ModGame.charName(charId) + " gesture " + scriptName(charId, scriptId) + " (" + BODY_PART_NAMES[bodyPart] + ")";
-    } catch (Throwable t) {
-      return "Gesture failed: " + t;
-    }
+    // the character's own behaviour: it takes the arm from whatever moves it (55; not from drinks, 60), and that is told. Pushed past it, the
+    // gesture of a scene would wait for ever for the end of its movement, as a line does (see ModPushDialog).
+    ModAbl.Goal g = ModAbl.post(charId, "DoGesture(int, int, int, boolean)",
+        new Object[] { new Integer(56), new Integer(bodyPart), new Integer(scriptId), new Boolean(true) }, 0, false, 4000, "menu");
+    if (g == null) return "Not now: " + ModGame.charName(charId) + " takes no orders";
+    return ModGame.charName(charId) + " gesture " + scriptName(charId, scriptId) + " (" + BODY_PART_NAMES[bodyPart] + ")";
   }
 
   private static java.util.HashMap[] scriptNames = new java.util.HashMap[2];
@@ -568,12 +561,14 @@ public final class ModActions {
     }
     String live = ModGame.requireLive();
     if (live != null) return live;
-    try {
-      ModEngine.beforeNativeWrite();
-      facade.nativeinterface.NativeAnimationInterface.resetCharacterState(charId);
-      return "Reset JNI state of " + ModGame.charName(charId);
-    } catch (Throwable t) {
-      return "Reset failed: " + t;
-    }
+    ModEngine.beforeNativeWrite();
+    String no = ModAbl.ask(charId, new ModEngine.Query() {
+      public Object query() {
+        facade.primact.ModPushDialog.forget(charId); // the engine is about to: whoever waits for the end of the line goes on
+        facade.nativeinterface.NativeAnimationInterface.resetCharacterState(charId);
+        return null;
+      }
+    });
+    return no != null ? no : "Reset JNI state of " + ModGame.charName(charId);
   }
 }

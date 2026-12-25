@@ -4,6 +4,7 @@ import java.awt.Component;
 import java.awt.Container;
 import java.awt.Dimension;
 import java.awt.Graphics2D;
+import java.awt.event.KeyEvent;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.OutputStream;
@@ -23,7 +24,10 @@ import facade.characters.wmedef.MoodWME;
  * 1. starts the backend + UI (no helper), renders every page while the game is "not live";
  * 2. stops the snapshot poller, installs a fake LIVE snapshot and renders every page again;
  * 3. checks that a mood editor selection survives a snapshot with a different live mood;
- * 4. fails (exit 1) on any stderr output or ERROR log entry.
+ * 4. checks which controls rest in a Remastered evening (ai.mode=remaster, ai.enabled=true in the settings file) and that they
+ *    work in the others, presses every button of every page before the game and in the fake live scene, and reads both kinds of
+ *    stageplays;
+ * 5. fails (exit 1) on any stderr output or ERROR log entry.
  * Usage: java -Xverify:none -Dfacade.modSettings=<tmp> -cp <test>;util/mod;util/classes facade.UiSmoke <outDir> [helper]
  */
 public class UiSmoke {
@@ -70,6 +74,8 @@ public class UiSmoke {
     Thread.sleep(1500); // let the real poller deliver a couple of (not live) snapshots
 
     renderAll("offline-");
+    pressAll("offline");
+    texts();
 
     // ---- fake live snapshot
     ModEngine.removePeriodic("snapshot");
@@ -85,6 +91,8 @@ public class UiSmoke {
       }
     });
     renderAll("live-");
+    rests();
+    pressAll("live");
 
     // ---- mood editor must keep the user's selection when the live mood changes
     edt(new Runnable() {
@@ -172,6 +180,105 @@ public class UiSmoke {
 
   static void edt(Runnable r) throws Exception {
     SwingUtilities.invokeAndWait(r);
+  }
+
+  /** Buttons that leave the test: programs, files, the clipboard, the helper, the log this test reads, the real state of the game. */
+  static final String[] NOT_HERE = { "Refresh now", "Open folder", "Import old saves", "Copy", "Clear the log", "Enable the AI", "Restart AI helper",
+    "Use the overlay helper", "Save stageplay", "Remastered (AI evening)", "Enhanced (original + AI)", "Classic" };
+
+  /** Presses everything that can be pressed; what goes wrong in the menu is an ERROR in the log. */
+  static void pressAll(final String when) throws Exception {
+    final int[] n = new int[1];
+    final ModUiPage[] ps = ModUi.pages();
+    for (int i = 0; i < ps.length; i++) {
+      final ModUiPage p = ps[i];
+      final ArrayList l = new ArrayList();
+      edt(new Runnable() {
+        public void run() {
+          ModUi.go(p.key);
+          ModDebug.buttons(p.component(), l);
+        }
+      });
+      for (int k = 0; k < l.size(); k++) {
+        final javax.swing.AbstractButton b = (javax.swing.AbstractButton) l.get(k);
+        edt(new Runnable() {
+          public void run() {
+            String name = ModDebug.name(b);
+            for (int x = 0; x < NOT_HERE.length; x++) if (name.indexOf(NOT_HERE[x]) >= 0) return;
+            if (!b.isEnabled()) return;
+            ModDebug.sure = true;
+            try {
+              b.doClick(1);
+              if (b instanceof ModUiKit.Switch) b.doClick(1); // back to what it was
+              n[0]++;
+            } finally {
+              ModDebug.sure = false;
+            }
+            ModUi.go(p.key); // some of them lead to another page
+          }
+        });
+        if (ModEngine.queueLength() > 200) Thread.sleep(200);
+      }
+    }
+    for (int i = 0; i < 100 && ModEngine.queueLength() > 0; i++) Thread.sleep(100);
+    System.out.println("[smoke] " + when + ": pressed " + n[0] + " buttons");
+  }
+
+  /** In a Remastered evening everything that belongs to the original story rests and says why; otherwise it works. */
+  static void rests() throws Exception {
+    final boolean ai = ModScene.tonight();
+    final String[][] old = {
+      { "story", "Succeed" }, { "story", "Fail / skip" }, { "story", "Act II" },
+      { "story", "Act III (crisis)" }, { "story", "Set" }, { "story", "Grace++" }, { "story", "3 - crisis" }, { "story", "End story now" },
+      { "therapy", "Apply ending preset" }, { "therapy", "Facade" }, { "characters", "Reset engine state" },
+    };
+    final String[][] both = {
+      { "dashboard", "Release all moods" }, { "dashboard", "Open door" }, { "characters", "Perform" }, { "characters", "Stop & lower arms" },
+      { "characters", "Move" }, { "world", "Give Grace" }, { "world", "Trip offers it" }, { "world", "Input on" }, { "player", "Say" }, { "player", "Teleport" },
+    };
+    edt(new Runnable() {
+      public void run() {
+        for (int i = 0; i < old.length; i++) check(old[i], !ai);
+        for (int i = 0; i < both.length; i++) check(both[i], true);
+        ModUi.go("characters"); // a line has to be chosen before it can be said
+        ModUiCharacters c = (ModUiCharacters) ModUi.pages()[ModUi.indexOf("characters")];
+        c.dialogTable.getSelectionModel().setSelectionInterval(3, 3);
+        ModUi.refreshNow();
+        check(new String[] { "characters", "Say it" }, !ai);
+        c.dialogTable.clearSelection();
+        System.out.println("[smoke] controls of the original story " + (ai ? "rest, with the reason" : "work"));
+      }
+    });
+  }
+
+  static void check(String[] what, boolean on) {
+    ModUi.go(what[0]);
+    ArrayList l = new ArrayList();
+    ModDebug.buttons(ModUi.currentPage().component(), l);
+    for (int i = 0; i < l.size(); i++) {
+      javax.swing.AbstractButton b = (javax.swing.AbstractButton) l.get(i);
+      if (!what[1].equals(b.getText())) continue;
+      if (b.isEnabled() != on) errors.add(what[0] + ": " + what[1] + " is " + (on ? "off" : "on"));
+      if (!on && ModDebug.name(b).indexOf("Enhanced and Classic") < 0) errors.add(what[0] + ": " + what[1] + " rests without a reason");
+      return;
+    }
+    errors.add(what[0] + ": no button " + what[1]);
+  }
+
+  /** Stageplays of the AI helper (UTF-8) and of the game (Windows' code page); results that count as warnings. */
+  static void texts() throws Exception {
+    String line = "Fa\u00e7ade \u2013 caf\u00e9";
+    String[] codes = { "UTF-8", "Cp1252" };
+    for (int i = 0; i < codes.length; i++) {
+      File f = File.createTempFile("stageplay", ".txt");
+      java.io.FileOutputStream o = new java.io.FileOutputStream(f);
+      o.write(line.getBytes(codes[i]));
+      o.close();
+      String got = ModStageplays.preview(f, 1000);
+      if (!line.equals(got)) errors.add("stageplay in " + codes[i] + " read as " + got);
+      f.delete();
+    }
+    if (!ModEngine.looksLikeProblem("Not now: the evening is over") || ModEngine.looksLikeProblem("Grace has her glass")) errors.add("looksLikeProblem");
   }
 
   static void renderAll(String prefix) throws Exception {
@@ -411,6 +518,8 @@ public class UiSmoke {
       }
     });
     Thread.sleep(800);
+    escapeFromTables();
+    questionLeftOpen();
     edt(new Runnable() {
       public void run() {
         ModUi.hideOverlay();
@@ -423,5 +532,66 @@ public class UiSmoke {
     for (int i = 0; i < errors.size(); i++) System.out.println("[smoke] ERROR: " + errors.get(i));
     System.out.println(ok ? "[smoke] helper PASS" : "[smoke] helper FAIL");
     System.exit(ok ? 0 : 1);
+  }
+
+  /** Esc closes the menu also when a row of a table was clicked last (Java's tables keep that key for themselves). */
+  static void escapeFromTables() throws Exception {
+    edt(new Runnable() {
+      public void run() {
+        int seen = 0;
+        for (int i = 0; i < ModUi.pages().length; i++) {
+          ModUi.showPage(i);
+          ArrayList l = new ArrayList();
+          tables(ModUi.currentPage().component(), l);
+          for (int k = 0; k < l.size(); k++) {
+            JComponent t = (JComponent) l.get(k);
+            SwingUtilities.processKeyBindings(new KeyEvent(t, KeyEvent.KEY_PRESSED, System.currentTimeMillis(), 0, KeyEvent.VK_ESCAPE, (char) 27));
+            if (ModUi.isShowing()) errors.add("Esc in a table of page " + ModUi.pages()[i].key + " does not close the menu");
+            else ModUi.showOverlay();
+            seen++;
+          }
+        }
+        System.out.println("[smoke] Esc from " + seen + " tables");
+        if (seen < 5) errors.add("only " + seen + " tables found");
+      }
+    });
+  }
+
+  static void tables(Component c, ArrayList out) {
+    if (c instanceof javax.swing.JTable) out.add(c);
+    if (c instanceof Container) {
+      Component[] k = ((Container) c).getComponents();
+      for (int i = 0; i < k.length; i++) tables(k[i], out);
+    }
+  }
+
+  /** The menu's key while a question is open: both go, the answer is No, and the question does not come back with the menu. */
+  static void questionLeftOpen() throws Exception {
+    final int[] answer = { -1 };
+    SwingUtilities.invokeLater(new Runnable() {
+      public void run() {
+        answer[0] = ModUi.confirm("Smoke test", "Is this a question?") ? 1 : 0;
+      }
+    });
+    Thread.sleep(700);
+    if (questions() != 1) errors.add("the question did not open");
+    for (int i = 0; i < 2; i++) {
+      SwingUtilities.invokeLater(new Runnable() { // not invokeAndWait: showing it could wait for an old question
+        public void run() {
+          ModUi.toggleOverlay();
+        }
+      });
+      Thread.sleep(700);
+      if (i == 0 && (ModUi.isShowing() || answer[0] != 0)) errors.add("menu closed over a question: showing=" + ModUi.isShowing() + ", answer=" + answer[0]);
+    }
+    if (!ModUi.isShowing() || questions() != 0) errors.add("the menu opened again with " + questions() + " old question(s)");
+    System.out.println("[smoke] question closed with the menu, " + questions() + " left");
+  }
+
+  static int questions() {
+    java.awt.Window[] w = ModUi.frame.getOwnedWindows();
+    int n = 0;
+    for (int i = 0; i < w.length; i++) if (w[i] instanceof java.awt.Dialog && w[i].isVisible()) n++;
+    return n;
   }
 }

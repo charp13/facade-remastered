@@ -39,8 +39,17 @@ public final class ModScene {
     return m;
   }
 
+  private static volatile Boolean tonight;
+
+  /** This evening is a Remastered one (never without the mod, in safe mode). Decided once, when the game starts: the menu in the game sets the mode of the next evening. */
+  static boolean tonight() {
+    Boolean t = tonight;
+    if (t == null) tonight = t = !ModTextHook.safe() && "remaster".equals(mode()) && ModSettings.getBool(ModSettings.AI_ENABLED, false) ? Boolean.TRUE : Boolean.FALSE;
+    return t.booleanValue();
+  }
+
   public static boolean remaster() {
-    return "remaster".equals(mode()) && ModAi.isEnabled();
+    return tonight() && ModAi.isEnabled();
   }
 
   /** The story engine owns the evening: player text no longer goes to the 2005 language parser. */
@@ -48,8 +57,18 @@ public final class ModScene {
     return state == TAKING_OVER || state == LIVE || state == ENDING;
   }
 
+  /** The evening runs: somebody listens to what the guest types, and Grace and Trip take directions. */
+  static boolean playing() {
+    return state == LIVE;
+  }
+
   public static String stateText() {
     return STATE_NAMES[state] + (engineState.length() > 0 ? " (" + engineState + ")" : "");
+  }
+
+  /** Remastered was chosen and could not start; there is no evening until the game is started again. */
+  static boolean failed() {
+    return state == FAILED && tonight();
   }
 
   /** Latest "act=.. tension=.. grace=.. trip=.. bond=.. title=.." line. */
@@ -62,6 +81,20 @@ public final class ModScene {
   }
 
   // ------------------------------------------------------------------------------------------------ lifecycle
+
+  /** Called when the game starts, before the AI helper does. The 2005 scenes have no voices tonight, so none of them may begin either. */
+  static synchronized void prepare() {
+    if (!tonight() || state != OFF) return;
+    ModLog.info("scene", "A Remastered evening: the recordings of 2005 stay silent");
+    state = WAITING;
+    thread = new Thread("FacadeMod-scene") {
+      public void run() {
+        loop();
+      }
+    };
+    thread.setDaemon(true);
+    thread.start();
+  }
 
   /** Called when the AI helper has been configured (ModAi loop). */
   static synchronized void helperReady() {
@@ -98,15 +131,6 @@ public final class ModScene {
     j.kv("seed", System.currentTimeMillis() % 1000000000L).kv("content", ModSettings.get("ai.content", "mature"));
     if (again) j.kv("resume", true);
     send("SCENE 0 " + j.end());
-    if (thread == null) {
-      thread = new Thread("FacadeMod-scene") {
-        public void run() {
-          loop();
-        }
-      };
-      thread.setDaemon(true);
-      thread.start();
-    }
   }
 
   private static void loop() {
@@ -133,7 +157,7 @@ public final class ModScene {
   }
 
   /** The helper will not come back (it could not start, or it died too often). */
-  static void helperLost(final String why) {
+  static void helperLost(String why) {
     if (!remaster() || lost || state == ENDING || state == FAILED) return;
     lost = true;
     engineState = "error: " + why;
@@ -141,20 +165,7 @@ public final class ModScene {
     ask("");
     if (owns()) {
       ModSubtitles.notice("The AI has stopped, so Grace and Trip have nothing more to say tonight. Leave with the elevator, or close the game.", 30000);
-    } else if (state == OFF) { // nothing has been taken away from the original evening: it simply plays
-      state = FAILED;
-      Thread t = new Thread("FacadeMod-lost") { // the overlay may not be up yet
-        public void run() {
-          try {
-            for (int i = 0; i < 120 && !ModSubtitles.ready(); i++) Thread.sleep(500);
-          } catch (InterruptedException ignored) {
-          }
-          ModSubtitles.notice(notStarted(why, true), 20000);
-        }
-      };
-      t.setDaemon(true);
-      t.start();
-    } // WAITING: tick() goes back to the original evening
+    } // WAITING: tick() tells the player as soon as there is a picture
   }
 
   private static volatile boolean lost, resync;
@@ -212,13 +223,19 @@ public final class ModScene {
   }
 
   private static void tick(long now) {
-    if (state == OFF || state == FAILED) return;
+    if (state == OFF) return;
+    if (state == FAILED) { // nothing else happens tonight: it stays on the picture
+      if (now - lastNotice > 100000) {
+        lastNotice = now;
+        ModSubtitles.notice(failure, 110000);
+      }
+      return;
+    }
     if (playerName.length() == 0) readPlayer(now);
     else if (state != ENDING) clicks();
     if (state == WAITING) {
       if (playerName.length() > 0 && !quiet && ModGame.dm() != null) {
-        quiet = true; // no 2005 recordings and no next scene while the AI gets ready
-        ModDialogTap.setBlocked(true);
+        quiet = true; // no next 2005 scene while the AI gets ready
         ModLog.info("scene", ModStory.dropBeats(1));
       }
       if (playerName.length() > 0 && lost) {
@@ -243,7 +260,6 @@ public final class ModScene {
       takeoverAt = now;
       abortPosted = false;
       ModLog.info("scene", "The story engine takes over the evening");
-      ModDialogTap.setBlocked(true);
       ModLog.info("scene", ModStory.dropBeats(0));
       return;
     }
@@ -304,6 +320,7 @@ public final class ModScene {
       ModNative.setYaw(ModGame.GRACE, ModStage.yawTo(g, t));
     }
     ModNative.animEngineInfo(4, 1); // the player may move and type
+    ModNative.animEngineInfo(17, ModWorld.phoneOff());
     titleCard();
     state = LIVE;
     liveAt = now;
@@ -334,26 +351,24 @@ public final class ModScene {
     if (over || state == LIVE || text.length() == 0) ModSubtitles.ask(question);
   }
 
-  /** What the player reads when Remastered cannot start: what failed, what is on now, where to choose somebody else. */
-  private static String notStarted(String why, boolean original) {
+  /** What the player reads when Remastered cannot start: what failed, and where to choose somebody else. */
+  private static String notStarted(String why) {
     if (why.startsWith("error: ")) why = why.substring(7);
     if (why.startsWith("it ")) why = "the AI helper" + why.substring(2);
     while (why.endsWith(".")) why = why.substring(0, why.length() - 1);
-    return "Remastered could not start: " + why + ". " + (original ? "What you see now is the untouched game of 2005. Close it" : "Close the game")
-        + ", then try again or choose somebody else in the launcher.";
+    return "Remastered could not start: " + why + ". Close the game (Alt+F4), then try again or choose somebody else in the launcher.";
   }
 
-  /** Back to the original evening, if its first scene is still running; otherwise the player has to start again. */
+  private static String failure = "";
+
+  /** There is no evening. The door stays shut and nobody speaks: the voices of 2005 are no stand-in for the ones the player chose. */
   private static void fail(String why) {
     state = FAILED;
-    boolean original = ModGame.activeBeat() != null;
-    if (original) {
-      ModStory.restoreBeats();
-      ModDialogTap.setBlocked(false);
-    }
-    ModLog.warn("scene", "Remaster mode unavailable: " + why + (original ? ". The original evening continues." : ". Restart the game."));
+    if (!quiet) ModLog.info("scene", ModStory.dropBeats(1));
+    ModLog.warn("scene", "Remaster mode unavailable: " + why + ". Restart the game.");
     ask("");
-    ModSubtitles.notice(notStarted(why, original), original ? 25000 : 60000);
+    failure = notStarted(why);
+    lastNotice = 0; // tick() shows it
   }
 
   private static void readPlayer(long now) {
@@ -407,10 +422,11 @@ public final class ModScene {
       lastGlasses = glasses;
       event(ev("glasses").kv("guest", (glasses & 1) != 0).kv("trip", (glasses & 2) != 0).kv("grace", (glasses & 4) != 0));
     }
-    String key = zone + near + looking;
+    String zg = zoneOf(g.x, g.z), zt = zoneOf(t.x, t.z); // so that nobody speaks as if somebody were in another room
+    String key = zone + near + looking + zg + zt;
     if (!key.equals(lastPos)) {
       lastPos = key;
-      event(ev("pos").kv("zone", zone).kv("near", near).kv("looking", looking));
+      event(ev("pos").kv("zone", zone).kv("near", near).kv("looking", looking).kv("grace", zg).kv("trip", zt));
     }
   }
 

@@ -2,6 +2,7 @@ package facade;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedList;
 import java.util.List;
@@ -81,10 +82,14 @@ public final class ModStage {
   // Trip's drink run (notes/abl_goals.md 7.3): 0 none, 1 setting up, 2 waiting for a free body, 3 posted, 4 running
   private static int drinks, drinksTry, bodyFreeSeen;
   private static int guestKind = 5001;  // what the guest drinks: another one is the same again
+  private static int wanted;            // the drink picked in the mod menu: he makes that one from then on
   private static boolean barStuck;     // the game's own drink run got stuck once tonight: from then on he only fetches the guest's glass
   private static long decidedAt;
   private static ModAbl.Goal holdsOut;  // the offer of a glass that he has fetched
   private static long drinksAt, drinksNext, servedSince;
+  private static long barSince;         // another round: when he arrived behind the bar
+  private static boolean carried, guestTook; // the game's own run: he had glasses in his hands; the guest took theirs
+  private static boolean firstRound;    // the game's own run has worked once; after that the glasses stand about anywhere
   private static boolean graceFetches;
   private static final ArrayList drinkSetup = new ArrayList();
   private static final ModAbl.Goal[] arms = new ModAbl.Goal[2];
@@ -153,6 +158,11 @@ public final class ModStage {
       public void run() {
         if (!ModGame.validActor(ch) || script < 0 || ended) {
           tell(cue, ended ? "cut" : "fail");
+          return;
+        }
+        if (saysTheName(ch, script) || SLOTS != null && !SLOTS[ch].contains(new Integer(script))) { // it could be one of the recorded scripts of 2005
+          ModLog.warn("stage", "line " + cue + ": script " + script + " is not a voice slot of " + ModGame.charName(ch) + ", not played");
+          tell(cue, "fail");
           return;
         }
         Voice v = new Voice();
@@ -242,6 +252,33 @@ public final class ModStage {
     });
   }
 
+  /** The voice slots (index = character): the scripts without a recording, the only ones that are pushed here. null = list not readable. */
+  private static final HashSet[] SLOTS = slots();
+
+  private static HashSet[] slots() {
+    HashSet[] out = { new HashSet(), new HashSet() };
+    try {
+      java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader(new java.io.File(ModDebug.modDir(), "llm/data/slots.json")));
+      StringBuffer sb = new StringBuffer();
+      for (int c = r.read(); c >= 0; c = r.read()) sb.append((char) c);
+      r.close();
+      java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"(grace|trip)\"\\s*:\\s*\\[|\"script\"\\s*:\\s*(\\d+)").matcher(sb.toString());
+      int ch = -1;
+      while (m.find()) {
+        if (m.group(1) != null) ch = m.group(1).equals("grace") ? G : T;
+        else if (ch >= 0 && !saysTheName(ch, Integer.parseInt(m.group(2)))) out[ch].add(new Integer(m.group(2)));
+      }
+    } catch (Throwable t) {
+      ModLog.warn("stage", "no list of voice slots (see Status in the launcher): " + t);
+    }
+    return out[G].isEmpty() || out[T].isEmpty() ? null : out;
+  }
+
+  /** In the place of these scripts the engine plays the recording of 2005 in which the guest's name is said, whoever pushes them (notes/native_api.md 2.1). */
+  static boolean saysTheName(int ch, int script) {
+    return ch == G ? script >= 198 && script <= 205 : script >= 303 && script <= 310;
+  }
+
   private static final int[] SILENT = silentScripts();
 
   private static int[] silentScripts() {
@@ -252,6 +289,7 @@ public final class ModStage {
       out[0] = Integer.parseInt(st.nextToken());
       out[1] = Integer.parseInt(st.nextToken());
       r.close();
+      for (int c = 0; c < 2; c++) if (saysTheName(c, out[c])) out[c] = -1; // a finished script needs none: its mouth is closed, and the slots make no sound
     } catch (Throwable t) {
       ModLog.warn("stage", "no silent slots (see Status in the launcher): " + t);
     }
@@ -593,6 +631,7 @@ public final class ModStage {
           known = false;
           ModLog.warn("stage", verb + ": " + ModAbl.unwrap(t));
         }
+        if (id == -1 && g == null && walks(verb)) ModLog.warn("stage", ModGame.charName(ch) + " cannot do that right now: busy, or no room"); // the stage remote in the mod menu
         if (id <= 0) return;
         if (g != null) ACTS.put(new Integer(id), new Object[] { g, new Long(System.currentTimeMillis() + 26000) });
         else if (listener != null) listener.acted(id, known && !(walks(verb) && !verb.equals("open_door"))); // no goal: the walk was refused
@@ -788,7 +827,7 @@ public final class ModStage {
   private static void world(String v, String arg) {
     ModEngine.beforeNativeWrite();
     if (v.equals("phone_ring")) NativeAnimationInterface.setAnimEngineInfo(17, 0);
-    else if (v.equals("phone_stop")) NativeAnimationInterface.setAnimEngineInfo(17, -1);
+    else if (v.equals("phone_stop")) NativeAnimationInterface.setAnimEngineInfo(17, ModWorld.phoneOff());
     else if (v.equals("glass_break")) NativeAnimationInterface.setAnimEngineInfo(20, -1);
     else if (v.equals("music") && arg != null) {
       if (arg.trim().equals("off")) NativeAnimationInterface.music(1, 0);
@@ -796,10 +835,26 @@ public final class ModStage {
     }
   }
 
+  /** The mod menu asks Trip for a drink of this kind: the same run as when the story sends him. */
+  static void order(final int kind) {
+    post(new Runnable() {
+      public void run() {
+        if (ended) return;
+        if (drinks != 0 || doorBy == T) {
+          ModLog.warn("stage", drinks != 0 ? "Trip is making drinks already" : "Trip is at the door; ask him again in a moment");
+          return;
+        }
+        wanted = guestKind = kind;
+        makeDrinks();
+      }
+    });
+  }
+
   /** Trip mixes and serves with the game's own goal. It only starts when nothing holds his body above priority 60. */
   private static void makeDrinks() {
     if (drinks != 0) return; // on the way
-    if (barStuck || ModNative.holderOf(20) != -1 || ModNative.holderOf(22) != -1) { // somebody has a glass already: only the guest's is missing or empty
+    // somebody has a glass already, or all of them have been put down again (20 is under the floor before the first round): only the guest's is missing or empty
+    if (barStuck || firstRound && pos(20).y >= 0f || ModNative.holderOf(20) != -1 || ModNative.holderOf(22) != -1) {
       refill();
       return;
     }
@@ -823,14 +878,36 @@ public final class ModStage {
     }
     boolean has = ModNative.holderOf(20) == P;
     ModLog.info("stage", has ? "drinks: another round" : "drinks: another round, he fetches a glass");
-    drinks = 0; // legGoal does not move somebody who makes drinks
     drinksAt = System.currentTimeMillis();
     drinksNext = 0;
+    barSince = 0;
     dropArmTimers(T);
-    stayUntil[T] = drinksAt + 9000;
-    legs[T] = walkTo(T, -183f, -145f, 90f, 0);
+    stayUntil[T] = drinksAt + 40000;
     drinks = has ? 5 : 7;
     drinksTry = 0;
+    toTheBar();
+  }
+
+  private static void toTheBar() {
+    int d = drinks;
+    drinks = 0; // legGoal does not move somebody who makes drinks
+    legs[T] = walkTo(T, -183f, -145f, 90f, 0);
+    drinks = d;
+  }
+
+  /**
+   * Another round: he has stood behind the bar long enough to have poured something. He may come from the kitchen, and the guest may stand in his
+   * way: after 20 seconds he pours wherever he has got to.
+   */
+  private static boolean poured(long now) {
+    if (barSince == 0) {
+      if (dist(pos(T), new Point3D(-183f, 0f, -145f)) > 40f && now - drinksAt < 20000) {
+        if (!walking(T) && now - legsAt[T] > 2000) toTheBar();
+        return false;
+      }
+      barSince = now;
+    }
+    return now - barSince > 5000;
   }
 
   private static void beginDrinks() {
@@ -840,12 +917,13 @@ public final class ModStage {
     drinksNext = 0;
     bodyFreeSeen = 0;
     servedSince = 0;
+    carried = guestTook = false;
     graceFetches = false;
     dropArmTimers(T);
     ModAbl.cancel(legs[T]);
     ModAbl.cancel(arms[T]);
     int[] trips = { 5017, 5015, 5003 }, guests = { 5001, 5015, 5016, 5014 };
-    int[] d = { guests[(int) (Math.random() * guests.length)], trips[(int) (Math.random() * trips.length)], 5000 };
+    int[] d = { wanted > 0 ? wanted : guests[(int) (Math.random() * guests.length)], trips[(int) (Math.random() * trips.length)], 5000 };
     String[] who = { "Player", "Trip", "Grace" };
     guestKind = d[0];
     drinkSetup.clear();
@@ -882,7 +960,13 @@ public final class ModStage {
   private static void endDrinks(String why) {
     ModLog.info("stage", "drinks: " + why);
     drinks = 0;
-    if (!why.equals("done")) ModScene.noDrinks(why);
+    if (!why.equals("done")) {
+      stayUntil[T] = 0; // nothing keeps him behind the bar
+      ModScene.noDrinks(why);
+    } else {
+      firstRound = true;
+      if (!guestTook && ModNative.holderOf(20) == -1) ModScene.onTheBar();
+    }
     // his right hand keeps his own glass: only the left arm goes back to rest
     goal(T, "DoGesture(int, int, int, boolean)", new Object[] { I(PRIO), I(0), I(64), new Boolean(false) }, false, 4000);
   }
@@ -920,15 +1004,19 @@ public final class ModStage {
         endDrinks("could not start");
       }
     } else if (drinks == 5) {
-      if (now - drinksAt < 8500) return;
+      if (!poured(now)) return;
       stayUntil[T] = 0;
       drinks = 0;
       legs[T] = converse(T, 50f, 0);
       drinks = 6;
+      drinksAt = now;
     } else if (drinks == 6) {
-      if (dist(pos(T), pos(P)) > 70f && now - drinksAt < 24000) return;
+      if (dist(pos(T), pos(P)) > 70f && now - drinksAt < 15500) return;
       if (ModNative.holderOf(20) != P) { // put down in the meantime
         drinks = 7;
+        drinksAt = now;
+        barSince = 0;
+        toTheBar();
         return;
       }
       ModNative.animEngineInfo(7, guestKind);
@@ -940,7 +1028,7 @@ public final class ModStage {
         drinks = 5;
         return;
       }
-      if (now - drinksAt < 8500) return;
+      if (!poured(now)) return;
       if (ModNative.holderOf(20) == T) {
         ModNative.animEngineInfo(7, guestKind);
         stayUntil[T] = 0;
@@ -982,8 +1070,10 @@ public final class ModStage {
         ModScene.onTheBar();
       }
     } else if (drinks == 4) {
+      if (ModNative.holderOf(20) == P) guestTook = true;
+      if (ModNative.holderOf(20) == T || ModNative.holderOf(21) == T) carried = true;
       if (!drinkGoalAlive()) {
-        endDrinks("done");
+        endDrinks(carried || guestTook ? "done" : "his run ended without a drink");
         return;
       }
       if (ModNative.holderOf(20) == T) {

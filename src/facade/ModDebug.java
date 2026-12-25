@@ -1,9 +1,16 @@
 package facade;
 
+import java.awt.Component;
+import java.awt.Container;
 import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileReader;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.StringTokenizer;
+
+import javax.swing.AbstractButton;
+import javax.swing.JComboBox;
 
 import facade.nativeinterface.NativeAnimationInterface;
 import facade.util.Point3D;
@@ -16,6 +23,11 @@ import facade.util.Point3D;
  * Commands: where OBJ | pos OBJ X Y Z | yaw OBJ DEG | hold CHAR GRIP OBJ | info CMD VAL |
  * pickup CHAR PART SCRIPT OBJ | putdown CHAR PART SCRIPT OBJ SURFACE X Y Z PARAM | front OBJ DIST HEIGHT |
  * held | sleep MS | say TEXT | guest TEXT (typed by the guest, remaster mode)
+ * Recordings of 2005: line CHAR SCRIPT (pushes one, as the original does) | block 0 / block 1 (0 lets them be heard in a
+ * Remastered evening until block 1)
+ * Mod menu: click PAGE TEXT (presses the first button, chip or switch of a page that has this text or tooltip, questions are
+ * answered with yes; PAGE is its key: dashboard characters story therapy world player ai params stageplays settings) |
+ * controls PAGE (lists them all, with the reason why one rests) | pick PAGE TEXT (chooses the first list entry that starts with TEXT)
  * AI calibration: mouthscan CHAR MS [SCRIPT] (samples getMouthShape every 50 ms for MS ms, optionally while the
  * character speaks recorded line SCRIPT, and logs the histogram) | mouth CHAR SHAPE (setMouthShape) |
  * ai TEXT (dry-run understanding: the game's template DAs and, if the AI is on, the model's DAs; nothing is committed)
@@ -78,12 +90,97 @@ final class ModDebug {
     }
   }
 
+  /** A click by the developer is running: ModUi.confirm says yes. */
+  static boolean sure;
+
+  /** Every button, chip and switch under c, top to bottom. */
+  static void buttons(Component c, List out) {
+    if (c instanceof AbstractButton && !(c.getParent() instanceof JComboBox)) out.add(c);
+    if (c instanceof Container) {
+      Component[] cs = ((Container) c).getComponents();
+      for (int k = 0; k < cs.length; k++) buttons(cs[k], out);
+    }
+  }
+
+  /** "Text (tooltip)" of a button, without markup. */
+  static String name(AbstractButton b) {
+    String tip = b.getToolTipText();
+    tip = tip == null ? "" : tip.replaceAll("<br>", " ").replaceAll("<[^>]*>", "").replaceAll("&amp;", "&");
+    return b.getText().length() == 0 ? tip : b.getText() + (tip.length() > 0 ? " (" + tip + ")" : "");
+  }
+
+  private static void combos(Component c, List out) {
+    if (c instanceof JComboBox) out.add(c);
+    else if (c instanceof Container) {
+      Component[] cs = ((Container) c).getComponents();
+      for (int k = 0; k < cs.length; k++) combos(cs[k], out);
+    }
+  }
+
+  /** EDT. */
+  private static String menu(String what, String page, String text) {
+    int p = ModUi.indexOf(page);
+    if (p < 0) return "no page " + page;
+    ModUi.showPage(p);
+    Component root = ModUi.pages()[p].component();
+    ArrayList l = new ArrayList();
+    if (what.equals("pick")) {
+      combos(root, l);
+      for (int k = 0; k < l.size(); k++) {
+        JComboBox b = (JComboBox) l.get(k);
+        for (int n = 0; n < b.getItemCount(); n++) {
+          if (!String.valueOf(b.getItemAt(n)).toLowerCase().startsWith(text.toLowerCase())) continue;
+          b.setSelectedIndex(n);
+          return "chosen: " + b.getItemAt(n);
+        }
+      }
+      return "no such list entry";
+    }
+    buttons(root, l);
+    StringBuffer sb = new StringBuffer();
+    for (int pass = 0; pass < 2; pass++) { // the exact text first, then any that contains it
+      for (int k = 0; k < l.size(); k++) {
+        AbstractButton b = (AbstractButton) l.get(k);
+        if (!b.isVisible() || name(b).length() == 0) continue; // a scroll bar's arrows
+        if (what.equals("controls")) {
+          if (pass == 0) sb.append(b.isEnabled() ? "\n  on   " : "\n  off  ").append(name(b));
+          continue;
+        }
+        if (pass == 0 ? !b.getText().equalsIgnoreCase(text) : name(b).toLowerCase().indexOf(text.toLowerCase()) < 0) continue;
+        if (!b.isEnabled()) return "rests: " + name(b);
+        sure = true;
+        try {
+          b.doClick();
+        } finally {
+          sure = false;
+        }
+        return "pressed: " + name(b);
+      }
+    }
+    return sb.length() == 0 ? "no such control" : sb.toString();
+  }
+
   private static String run(String line) throws Exception {
     StringTokenizer st = new StringTokenizer(line);
     String c = st.nextToken().toLowerCase();
     if (c.equals("sleep")) {
       Thread.sleep(Math.min(5000, Integer.parseInt(st.nextToken())));
       return "ok";
+    }
+    if (c.equals("click") || c.equals("controls") || c.equals("pick")) {
+      final String what = c, page = st.nextToken().toLowerCase(), text = st.hasMoreTokens() ? st.nextToken("").trim() : "";
+      javax.swing.SwingUtilities.invokeLater(new Runnable() {
+        public void run() {
+          String r;
+          try {
+            r = menu(what, page, text);
+          } catch (Throwable t) {
+            r = "failed: " + t;
+          }
+          ModLog.info("debug", what + " " + page + " " + text + "  =>  " + r);
+        }
+      });
+      return "asked the menu";
     }
     if (c.equals("say")) return ModNlu.inject(line.substring(3).trim());
     if (c.equals("guest")) return "taken: " + ModScene.onText(line.substring(5).trim()); // as if typed, for the live story engine
@@ -150,7 +247,9 @@ final class ModDebug {
     if (c.equals("dropbeats")) return ModStory.dropBeats(i(st)); // removes every unused beat with id >= N
     if (c.equals("beat")) {
       return "active " + (ModGame.activeBeat() == null ? "none" : ModGame.activeBeat().getBeatName()) + ", unused " + ModStory.unusedBeats().size()
-          + ", phase " + ModGame.computePhase();
+          + ", phase " + ModGame.computePhase() + ", tension " + ModGame.tension() + ", affinity "
+          + (ModGame.storyStatus() == null ? "-" : String.valueOf(ModGame.storyStatus().getAffinity())) + ", status "
+          + (ModGame.beatStatusWME() == null ? "-" : String.valueOf(ModGame.beatStatusWME().getStatus())) + ", evening: " + ModScene.stateText();
     }
     if (c.equals("ctxoff")) return ModStory.clearReactionContexts();
     if (c.equals("where")) {

@@ -162,7 +162,7 @@ final class ModUiPlayer extends ModUiPage {
     c.badge(ModUiKit.experimental());
     modeLbl = ModUiKit.dim("");
     c.action(modeLbl);
-    c.note("Text goes straight into Grace and Trip's language understanding, as if typed and confirmed with Enter. "
+    c.note("Text goes straight to Grace and Trip, as if you had typed it and pressed Enter. "
         + "It does not appear in the game's text box. If direct injection is unavailable the line is pasted into the "
         + "game window instead (the overlay hides itself first).");
     say = ModUiKit.field(10, "Type what the player says (max 200 characters)...", null);
@@ -186,10 +186,11 @@ final class ModUiPlayer extends ModUiPage {
     JPanel q = ModUiKit.wrap(6, 6);
     for (int i = 0; i < ModNlu.QUICK_PHRASES.length; i++) q.add(live(phrase(ModNlu.QUICK_PHRASES[i], null)));
     c.add(q);
-    c.add(ModUiKit.caption("Phrases with a known effect"));
+    final boolean ai = ModScene.tonight(); // what a phrase does is known for the original story only
+    c.add(ModUiKit.caption(ai ? "More phrases" : "Phrases with a known effect"));
     JPanel d = ModUiKit.wrap(6, 6);
     for (int i = 0; i < ModNlu.DISCOURSE_PHRASES.length; i++) {
-      d.add(live(phrase(ModNlu.DISCOURSE_PHRASES[i][0], ModNlu.DISCOURSE_PHRASES[i][1])));
+      d.add(live(phrase(ModNlu.DISCOURSE_PHRASES[i][0], ai ? null : ModNlu.DISCOURSE_PHRASES[i][1])));
     }
     c.add(d);
 

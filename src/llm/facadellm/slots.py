@@ -18,6 +18,9 @@ log = logging.getLogger("facade-llm")
 
 RATE = 22050
 CHARS = ("grace", "trip")
+# In the place of these scripts the engine plays the recording of 2005 in which the guest's name is said, whoever pushes them (notes/native_api.md 2.1).
+# They have no recording of their own, so util/build_slots.py takes three of Trip's.
+SAY_THE_NAME = {"grace": range(198, 206), "trip": range(303, 311)}
 
 
 class Slot:
@@ -40,7 +43,7 @@ class SlotPool:
         self.freed = threading.Condition(self.lock)
         root = data.get("soundsDir") or ""
         self.slots = {c: [Slot(c, s["script"], os.path.join(root, *str(s["file"]).split("/")), s.get("ms", 2500))
-                          for s in data.get(c, [])] for c in CHARS}
+                          for s in data.get(c, []) if int(s["script"]) not in SAY_THE_NAME[c]] for c in CHARS}
         self._quarantine = []   # (until, slot)
 
     @classmethod
@@ -227,17 +230,20 @@ VOICE_MOODS = {"hurt": "rejected"}      # our word for the model -> ModMood's na
 
 def silence_all(pool):
     """The engine keeps the first sound it ever plays from a file, so a slot that is used twice would repeat its old line.
-    It therefore only moves the mouth, to a silent file; the helper plays the voice itself (LinePlayer)."""
+    It therefore only moves the mouth, to a silent file; the helper plays the voice itself (LinePlayer).
+    A slot whose file cannot be made silent is not used tonight: whatever is still in it must not be heard."""
     quiet = np.zeros(RATE // 10, np.int16)
     size, n = 44 + quiet.nbytes, 0
     for c in CHARS:
-        for s in pool.slots[c]:
+        for s in list(pool.slots[c]):
             try:
                 if os.path.exists(s.path) and os.path.getsize(s.path) == size:
                     continue
                 write_wav(s.path, quiet)
                 n += 1
             except OSError as e:
+                if os.path.exists(s.path):
+                    pool.slots[c].remove(s)
                 log.warning("slot %s: %s", s.path, e)
     if n:
         log.info("voice slots: %d files silenced", n)

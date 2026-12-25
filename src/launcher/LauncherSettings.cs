@@ -101,7 +101,7 @@ namespace FacadeLauncher {
     public string Script = "";                 // the player's own prompts: util/mod/scripts/slug.json, "" = the default
     public string Mood = "", Content = "mature", Patience = "normal", Quiet = "normal", Door = "20", Looks = "normal", Creativity = "normal";
     public bool Period = true, NewEndings = true, Think = false, Transcripts = true;
-    public string SubSize = "normal", Hotkey = "INSERT"; public bool SubNames = true, SubBand = true; public int GameVolume = 100;
+    public string SubSize = "normal", Hotkey = "INSERT"; public bool SubNames = true, SubBand = true; public int GameVolume = 100, GameVolume2005 = 100;        // music and sounds in Remastered; the whole sound of the game, voices and all, in Enhanced and Classic
 
     /// <summary>Copies of the evenings in a folder of the player's (Stageplays.cs): "true", "false", "" = on in an installation, off in the project folder. CopyDir "" = Documents\Facade Stageplays.
     /// CopyHome: Windows protects Documents, so that folder lies in the user's own folder instead; "new" = the player has not been told yet, "true" = told.</summary>
@@ -162,7 +162,9 @@ namespace FacadeLauncher {
       s.Period = B(p.Get("ai.opt.period", null), true); s.NewEndings = B(p.Get("ai.opt.newEndings", null), true); s.Looks = One(p.Get("ai.opt.looks", null), "normal", "often", "rare");
       s.Think = B(p.Get("ai.opt.think", null), false); s.Creativity = One(p.Get("ai.opt.creativity", null), "normal", "low", "high"); s.Transcripts = B(p.Get("ai.opt.transcripts", null), true);
       s.SubSize = One(p.Get("ui.subtitles.size", null), "normal", "small", "large", "huge"); s.SubNames = B(p.Get("ui.subtitles.names", null), true); s.SubBand = B(p.Get("ui.subtitles.band", null), true);
-      s.GameVolume = I(p.Get("audio.game", null), 100, 0, 100); s.Hotkey = NonEmpty(p.Get("overlay.hotkey", null), "INSERT").ToUpperInvariant();
+      s.GameVolume = I(p.Get("audio.game", null), 100, 0, 100);
+      s.GameVolume2005 = I(p.Get("audio.game.2005", null) ?? (s.Mode == Modes.Remaster ? null : p.Get("audio.game", null)), 100, 0, 100);        // up to 1.0.1 there was one number for all
+      s.Hotkey = NonEmpty(p.Get("overlay.hotkey", null), "INSERT").ToUpperInvariant();
       s.KeepCopy = One(p.Get("launcher.stageplays.copy", null), "", "true", "false"); s.CopyDir = p.Get("launcher.stageplays.dir", "").Trim(); s.CopyHome = One(p.Get("launcher.stageplays.home", null), "", "new", "true");
       return s;
     }
@@ -183,7 +185,7 @@ namespace FacadeLauncher {
       d["ai.script"] = s.Script; d["ai.opt.mood"] = s.Mood; d["ai.content"] = s.Content; d["ai.opt.patience"] = s.Patience; d["ai.opt.quiet"] = s.Quiet; d["ai.opt.door"] = s.Door;
       d["ai.opt.period"] = Yes(s.Period); d["ai.opt.newEndings"] = Yes(s.NewEndings); d["ai.opt.looks"] = s.Looks; d["ai.opt.think"] = Yes(s.Think); d["ai.opt.creativity"] = s.Creativity; d["ai.opt.transcripts"] = Yes(s.Transcripts);
       d["ui.subtitles.size"] = s.SubSize; d["ui.subtitles.names"] = Yes(s.SubNames); d["ui.subtitles.band"] = Yes(s.SubBand);
-      d["audio.game"] = s.GameVolume.ToString(CultureInfo.InvariantCulture); d["overlay.hotkey"] = s.Hotkey;
+      d["audio.game"] = s.GameVolume.ToString(CultureInfo.InvariantCulture); d["audio.game.2005"] = s.GameVolume2005.ToString(CultureInfo.InvariantCulture); d["overlay.hotkey"] = s.Hotkey;
       d["launcher.stageplays.copy"] = s.KeepCopy; d["launcher.stageplays.dir"] = s.CopyDir; d["launcher.stageplays.home"] = s.CopyHome;
       d["display.view"] = s.View; d["display.size"] = s.WindowSize; d["display.vsync"] = s.VSync;
       return d;

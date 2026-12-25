@@ -7,6 +7,10 @@ package facade;
  * estimate (2.5 s per line; the engine does not tell Java when a line ends).
  *
  * record() never throws and only takes a short lock.
+ *
+ * The same place keeps the recordings of 2005 silent in a Remastered evening. The engine plays a character's recording only
+ * when a dialogue script is pushed, and in the whole game only those two primitives do that (the characters' other animations
+ * contain no sound), so what is held back here cannot be heard, whichever behaviour wanted it.
  */
 public final class ModDialogTap {
   public static final int CAPACITY = 30;
@@ -22,18 +26,24 @@ public final class ModDialogTap {
   private static volatile long speakingUntil;
   private static volatile int lastSpeaker = -1;
 
-  private static volatile boolean blocked;
+  private static volatile Boolean allowed; // only the developer's command "block" sets it
   private static volatile long blockedCount;
 
   private ModDialogTap() {}
 
-  /** AI story mode: suppress every recorded line the game's own behaviours try to play. */
-  public static void setBlocked(boolean on) {
-    blocked = on;
+  /**
+   * No recording of 2005 may be heard: true for every Remastered evening, from the start of the game to its end. Nothing in
+   * the course of the evening (a late or lost AI helper, a voice that fails, the ending) lifts it. False in Enhanced and
+   * Classic, which are made of these recordings.
+   */
+  public static boolean isBlocked() {
+    Boolean a = allowed;
+    return a != null ? !a.booleanValue() : ModScene.tonight();
   }
 
-  public static boolean isBlocked() {
-    return blocked;
+  /** The developer's command "block" (ModDebug). */
+  static void setBlocked(boolean on) {
+    allowed = on ? Boolean.FALSE : Boolean.TRUE;
   }
 
   public static long blockedCount() {
@@ -42,13 +52,30 @@ public final class ModDialogTap {
 
   /** Called by the dialog primitives before anything else; true = do not play this line. Never throws. */
   public static boolean block(int charId, Object[] scripts) {
-    if (!blocked) return false;
+    if (!isBlocked()) return false;
     blockedCount++;
     try {
-      ModLog.info("tap", "suppressed recorded line " + ModGame.charName(charId) + " " + scripts[0]);
+      StringBuffer sb = new StringBuffer("suppressed recorded line ").append(ModGame.charName(charId));
+      for (int i = 0; i < scripts.length; i++) {
+        if (((Integer) scripts[i]).intValue() >= 0) sb.append(i == 0 ? " " : " + ").append(scripts[i]);
+      }
+      ModLog.info("tap", sb.append(" (").append(origin()).append(')').toString());
     } catch (Throwable ignored) {
     }
     return true;
+  }
+
+  /** Who wanted the line: the mod itself, or the 2005 scene that is running, and how far the evening is. */
+  private static String origin() {
+    StackTraceElement[] st = new Throwable().getStackTrace();
+    for (int i = 0; i < st.length; i++) {
+      String c = st[i].getClassName();
+      if (c.startsWith("facade.Mod") && !c.equals("facade.ModDialogTap") && !c.startsWith("facade.ModAbl")) {
+        return c.substring(7) + "." + st[i].getMethodName();
+      }
+    }
+    dramaman.runtime.Beat b = ModGame.activeBeat();
+    return (b == null ? "the game, no scene" : "the game, scene " + b.getBeatName()) + "; evening: " + ModScene.stateText();
   }
 
   /** Called by the dialog primitives with their original argument array {s1, s2, s3, s4}. */

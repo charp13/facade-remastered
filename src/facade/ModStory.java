@@ -1,6 +1,7 @@
 package facade;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -10,13 +11,20 @@ import java.util.Iterator;
 import java.util.List;
 
 import dramaman.runtime.Beat;
+import dramaman.runtime.BeatAbortWME;
+import dramaman.runtime.BeatCompletedWME;
 import dramaman.runtime.DramaManager;
+import dramaman.runtime.StoryEffect;
 import dramaman.runtime.StoryMemory;
 import dramaman.runtime.StoryStatusWME;
 import dramaman.runtime.StoryValueWME;
 
 import facade.characters.wmedef.BeatStatusWME;
+import facade.util.Point3D;
 import facade.util.TherapyGameState;
+
+import wm.WME;
+import wm.WorkingMemory;
 
 /**
  * Drama manager / story control (game_internals sections 2.3-2.5 and 3.2-3.6).
@@ -93,9 +101,6 @@ public final class ModStory {
     "Self + relationship, not GTR (beat 39, unverified)"
   };
 
-  public static final int SKIP_DRAMA_MANAGER = 0;
-  public static final int SKIP_BEAT_STATUS = 1;
-
   /** Remembers every Beat object ever seen so used beats can be listed. Worker only. */
   private static final IdentityHashMap SEEN = new IdentityHashMap();
   private static Field fBeatCollection;
@@ -125,7 +130,7 @@ public final class ModStory {
   private static String needActiveBeat() {
     String e = needDm();
     if (e != null) return e;
-    if (ModGame.activeBeat() == null) return "No active beat right now (between beats or story over)";
+    if (ModGame.activeBeat() == null) return "Not now: " + standstill();
     if (forcing) return "A forced beat change is in progress";
     return null;
   }
@@ -139,6 +144,7 @@ public final class ModStory {
 
   /** Worker only (used by the slow poller). Full list: active, conflict, pool, used. */
   static BeatInfo[] collectBeats() {
+    if (ModScene.tonight()) return new BeatInfo[0]; // its scenes were taken away: they would all be shown as played
     initReflection();
     DramaManager d = ModGame.dm();
     if (d == null) return new BeatInfo[0];
@@ -245,26 +251,6 @@ public final class ModStory {
 
   // ---------------------------------------------------------------- AI story mode: stop the authored story
 
-  private static final ArrayList REMOVED = new ArrayList();
-
-  /** Puts the beats removed by dropBeats back (the AI story could not start). Returns how many. */
-  static int restoreBeats() {
-    DramaManager d = ModGame.dm();
-    if (d == null) return 0;
-    try {
-      Field f = ModGame.declaredField(d.getClass(), "beatCollection");
-      synchronized (d) {
-        ((HashSet) f.get(d)).addAll(REMOVED);
-        int n = REMOVED.size();
-        REMOVED.clear();
-        return n;
-      }
-    } catch (Throwable t) {
-      ModLog.warn("story", "Could not restore the beats: " + t);
-      return 0;
-    }
-  }
-
   /** Removes every unused beat with id >= firstId, so the drama manager runs out of story after the current beat. */
   static String dropBeats(int firstId) {
     DramaManager d = ModGame.dm();
@@ -277,7 +263,6 @@ public final class ModStory {
         Object[] all = pool.toArray();
         for (int i = 0; i < all.length; i++) {
           if (all[i] instanceof Beat && ((Beat) all[i]).getBeatID() >= firstId && pool.remove(all[i])) {
-            REMOVED.add(all[i]);
             n++;
           }
         }
@@ -304,7 +289,186 @@ public final class ModStory {
 
   // ---------------------------------------------------------------- beat control
 
-  /** Succeeds the current beat (DramaManager way; chooses the next beat on the worker thread). Moderate. */
+  /**
+   * Ends the running scene the way the game does it itself: AbortTheBeat on Trip's own thread corrects a neutral affinity (past
+   * tension 1 the next scene would end the game with "affinity is neutral past tension 1"), tells the drama manager, which chooses
+   * the next scene, and sets the beat status to 6, which makes both drop what they are doing. Calling the drama manager alone does
+   * not end anything: the scene plays on to its end and then counts for the next one, which is never seen; the status alone only
+   * makes the same scene start again. played = it counts as played through; tension NaN = as it is. When no scene could follow,
+   * it is not ended (mayEnd).
+   */
+  private static String endScene(final boolean played, final int reason, final float tension, final String what) {
+    final Beat b = ModGame.activeBeat();
+    if (b == null) return "Not now: " + standstill();
+    String no = ModAbl.ask(ModGame.TRIP, new ModEngine.Query() {
+      public Object query() { // AbortTheBeat asserts (and would end the game) without an active beat
+        if (ModGame.activeBeat() != b) return "Not now: another scene has just begun";
+        String e = ending();
+        if (e != null) return e;
+        if (b.getBeatID() == 1 && ModStage.doorShut()) { // only this scene opens it: afterwards the evening would go on without the guest
+          Point3D p = ModNative.position(ModGame.PLAYER);
+          if (ModScene.zoneOf(p.x, p.z).equals("outside")) return "Not now: Trip is just coming to open the door";
+        }
+        e = mayEnd(b, played, reason, tension);
+        if (e == null && ModAbl.post(ModGame.TRIP, "AbortTheBeat(int)", new Object[] { new Integer(reason) }, 90, false, 10000, "menu") == null) {
+          e = "Not now: Trip takes no orders";
+        }
+        return e;
+      }
+    });
+    if (no != null) return no;
+    ModEngine.schedule("Next scene", new ModTask() {
+      public String run() {
+        Beat now = ModGame.activeBeat();
+        if (now == b) return "Failed: the scene did not end; try again in a moment";
+        return now == null ? "Failed: " + standstill() : "Now: " + describeActive();
+      }
+    }, 2000);
+    return what + " " + b.getBeatID() + " " + ModBeatText.title(b.getBeatName());
+  }
+
+  /**
+   * The running scene is being ended already: by the game (after "leave", an insult and so on Trip plans it and waits until the
+   * reaction has been played), or by the last click. A second end would hit the scene that comes next. Trip's thread; null = no.
+   */
+  static String ending() {
+    BeatStatusWME s = ModGame.beatStatusWME();
+    if (s != null && s.getStatus() == 6) return "Not now: the last scene is still being cleared away";
+    String[] goals = { "handlerDA_abortBeatIfRequested()", "AbortTheBeat(int)", "AbortTheBeat_Body(int)", "GoToCrisisP1()", "handlerSucceedBeatWhenComplete_Body()" };
+    for (int i = 0; i < goals.length; i++) {
+      List l = WorkingMemory.lookupReflectionWMEBySignature("TripMemory", "GoalStepWME", goals[i]);
+      if (l != null && l.size() > 0) return "Not now: Trip is already bringing this scene to its end; the next one follows by itself";
+    }
+    return null;
+  }
+
+  /**
+   * Whether this scene may end so that the evening goes on, and prepares it: null = yes. Dropped as asked if another scene could
+   * follow. If not, it counts as played, with the tension it leads to: the four opening scenes are a fixed chain (each needs the
+   * number of scenes played before it), and the endings need the revelations. The transitions between the acts always count as
+   * played: they are there for the step to the next act, and without it the scenes would run out a little later. If nothing could
+   * follow even then, the answer says so and everything is as before.
+   */
+  static String mayEnd(Beat b, boolean played, int reason, float tension) {
+    BeatStatusWME bs = ModGame.beatStatusWME();
+    StoryStatusWME s = ModGame.storyStatus();
+    StoryMemory m = ModGame.storyMemory();
+    if (s == null || m == null) return "Not now: the story has not begun yet";
+    int id = b.getBeatID();
+    if (id >= 36) return "Not now: this is the last scene, the evening ends with it";
+    float t0 = ModGame.tension(), want = Float.isNaN(tension) ? t0 : tension;
+    int side = s.getAffinity(), why = bs == null ? -1 : bs.getAbortReason();
+    boolean gist = bs != null && bs.getGistPointReached(); // what AbortTheBeat asks to know whether a scene counts as played
+    if (bs != null) bs.setAbortReason(reason);
+    for (int way = played || id == 7 || id == 8 || id == 30 ? 1 : 0; way < 2; way++) {
+      float t = way == 1 ? Math.max(want, leadsTo(b, want)) : want;
+      if (t != t0) m.setStoryValue("TensionStoryValueWME", t);
+      takeSide();
+      if (follows(b, gist || way == 1, reason)) {
+        if (way == 1 && bs != null) bs.setGistPointReached(true);
+        if (way == 1 && !played) ModLog.info("story", "Scene " + id + " counts as played: the next one waits for it");
+        return null;
+      }
+      if (t != t0) m.setStoryValue("TensionStoryValueWME", t0);
+      s.setAffinity(side);
+    }
+    if (bs != null) bs.setAbortReason(why);
+    return "Not now: nothing could follow \"" + ModBeatText.title(b.getBeatName()) + "\" at tension " + ModGame.fmt(want) + ", the evening would stand still"
+        + (want < 3f && id > 3 ? ". Act III (page Story) goes on" : "");
+  }
+
+  /** The tension a scene leads to when it is played through (its own story effect), at least t. */
+  private static float leadsTo(Beat b, float t) {
+    StoryEffect[] e = b.getEffects();
+    for (int i = 0; e != null && i < e.length; i++) {
+      if ("tension".equals(e[i].getValueName()) && e[i].getIsAbsolute()) t = Math.max(t, e[i].getValueChange());
+    }
+    return t;
+  }
+
+  /**
+   * Whether a scene could follow b (null = none is running). Asks the unused scenes themselves, as the drama manager does when it
+   * chooses (init and precondition of each: they only read the story memory); for that moment the memory holds what the end of b
+   * will leave there.
+   */
+  static boolean follows(Beat b, boolean played, int reason) {
+    DramaManager d = ModGame.dm();
+    StoryMemory m = ModGame.storyMemory();
+    if (d == null || m == null) return false;
+    initReflection();
+    StoryStatusWME s = m.getStoryStatusWME();
+    int count = s.getBeatCount();
+    WME left = b == null ? null : played ? (WME) new BeatCompletedWME(b) : new BeatAbortWME(b, reason);
+    synchronized (d) {
+      try {
+        Class c = ModGame.loadClass("dramaman.runtime.Beat");
+        Method init = c.getDeclaredMethod("init", new Class[0]), may = c.getDeclaredMethod("precondition", new Class[0]);
+        init.setAccessible(true);
+        may.setAccessible(true);
+        if (left != null) m.addWME(left);
+        if (left != null && played) s.setBeatCount(count + 1);
+        Iterator it = poolCopy(d).iterator();
+        while (it.hasNext()) {
+          Object o = it.next();
+          init.invoke(o, null);
+          if (Boolean.TRUE.equals(may.invoke(o, null))) return true;
+        }
+      } catch (Throwable t) {
+        ModLog.warn("story", "Could not ask the next scenes: " + ModAbl.unwrap(t));
+      } finally {
+        if (left != null) m.deleteWME(left);
+        if (s.getBeatCount() != count) s.setBeatCount(count);
+      }
+    }
+    return false;
+  }
+
+  /** Why no scene is running, in plain words; null while one is. Any thread. */
+  static String standstill() {
+    DramaManager d = ModGame.dm();
+    if (d == null) return "Drama manager not running yet";
+    if (ModGame.activeBeat() != null) return null;
+    StoryStatusWME s = ModGame.storyStatus();
+    int last = s == null ? -1 : s.getPreviousBeat();
+    initReflection();
+    if (last >= 36 || poolCopy(d).isEmpty()) return "the story is over";
+    if (last < 0) return "the story has not begun yet";
+    String t = "the story stands still, no scene can follow \"" + ModBeatText.title(ModGame.beatIdName(last)) + "\". ";
+    Iterator it = poolCopy(d).iterator();
+    while (it.hasNext()) if (((Beat) it.next()).getBeatID() == 31) return t + "Act II or Act III (page Story) sets it going again"; // the crisis
+    return t + "The crisis is over already: \"Save stageplay and exit\" (page Stageplays) ends the game";
+  }
+
+  /** What the menu says about the running scene: what happens in it, or why there is none. */
+  static String about(ModSnapshot s) {
+    if (s.activeBeatId >= 0) return ModBeatText.describe(s.activeBeatName);
+    String t = s.isLive() && s.dmReady && !ModScene.tonight() ? standstill() : null;
+    return t == null ? "" : Character.toUpperCase(t.charAt(0)) + t.substring(1) + ".";
+  }
+
+  /** No scene is running although some are left: lets the drama manager choose again at this tension, as at the start of the game. */
+  private static String goOn(final float tension) {
+    String no = ModAbl.ask(ModGame.TRIP, new ModEngine.Query() {
+      public Object query() {
+        if (ModGame.activeBeat() != null) return "Not now: a scene is running again";
+        StoryStatusWME s = ModGame.storyStatus();
+        float t0 = ModGame.tension();
+        int side = s.getAffinity();
+        storyValueNow("TensionStoryValueWME", tension);
+        takeSide();
+        if (!follows(null, false, 0)) {
+          storyValueNow("TensionStoryValueWME", t0);
+          s.setAffinity(side);
+          return "Not now: no scene is left for that act";
+        }
+        ModGame.dm().startManaging(); // chooses and starts one; Trip waits for that (TheBeatRoot)
+        return null;
+      }
+    });
+    return no != null ? no : "The story goes on: " + describeActive();
+  }
+
+  /** Succeeds the current beat: it counts as played, and the next one begins. Moderate. */
   public static String succeedBeat() {
     if (!ModEngine.isWorkerThread()) {
       return ModEngine.enqueue("Succeed beat", new ModTask() {
@@ -315,16 +479,10 @@ public final class ModStory {
     }
     String e = needActiveBeat();
     if (e != null) return e;
-    try {
-      Beat b = ModGame.activeBeat();
-      ModGame.dm().succeedCurrentBeat();
-      return "Succeeded beat " + b.getBeatID() + " " + b.getBeatName() + "; now " + describeActive();
-    } catch (Throwable t) {
-      return "Succeed failed: " + t;
-    }
+    return endScene(true, 5, Float.NaN, "Played through:"); // 5: Trip goes on making drinks if he is at it
   }
 
-  /** Fails (aborts) the current beat with eBeatAbortReason 0..5 (DramaManager way). Moderate. */
+  /** Aborts the current beat with eBeatAbortReason 0..5; the next one begins. Moderate. */
   public static String failBeat(final int reason) {
     if (reason < 0 || reason > 5) return "Abort reason must be 0..5";
     if (!ModEngine.isWorkerThread()) {
@@ -336,51 +494,10 @@ public final class ModStory {
     }
     String e = needActiveBeat();
     if (e != null) return e;
-    try {
-      Beat b = ModGame.activeBeat();
-      ModGame.dm().failCurrentBeat(reason);
-      return "Aborted beat " + b.getBeatID() + " " + b.getBeatName() + " (" + ModGame.abortReasonName(reason) + "); now " + describeActive();
-    } catch (Throwable t) {
-      return "Fail failed: " + t;
-    }
+    return endScene(false, reason, Float.NaN, "Skipped (" + ModGame.abortReasonName(reason) + "):");
   }
 
-  /**
-   * "Safer" skip: marks BeatStatusWME completed (status 5) so Trip's own beat handler succeeds the beat on
-   * its ABL thread. With abort = true: sets abortReason and status 6 (trigger unverified). Experimental.
-   */
-  public static String skipBeatViaStatus(final boolean abort, final int reason) {
-    if (abort && (reason < 0 || reason > 5)) return "Abort reason must be 0..5";
-    if (!ModEngine.isWorkerThread()) {
-      return ModEngine.enqueue(abort ? "Abort beat (status)" : "Complete beat (status)", new ModTask() {
-        public String run() {
-          return skipBeatViaStatus(abort, reason);
-        }
-      });
-    }
-    String e = needActiveBeat();
-    if (e != null) return e;
-    try {
-      BeatStatusWME s = ModGame.beatStatusWME();
-      if (s == null) return "No BeatStatusWME in BeatMemory";
-      if (abort) {
-        s.setAbortReason(reason);
-        s.setStatus(6);
-        return "BeatStatusWME set to aborted (" + ModGame.abortReasonName(reason) + "); Trip should fail the beat (unverified)";
-      }
-      s.setStatus(5);
-      return "BeatStatusWME set to completed; Trip should succeed the beat shortly (unverified)";
-    } catch (Throwable t) {
-      return "Status skip failed: " + t;
-    }
-  }
-
-  /** Skip using either SKIP_DRAMA_MANAGER (succeed) or SKIP_BEAT_STATUS (status 5). */
-  public static String skipBeat(int method) {
-    return method == SKIP_BEAT_STATUS ? skipBeatViaStatus(false, 0) : succeedBeat();
-  }
-
-  /** Ends the story (terminateStory: succeeds the active beat without choosing another). Risky. */
+  /** Ends the story: no scene is left to choose, and the running one, if any, is dropped. Both stay where they are, without a word. Risky. */
   public static String endStory() {
     if (!ModEngine.isWorkerThread()) {
       return ModEngine.enqueue("End story", new ModTask() {
@@ -391,12 +508,18 @@ public final class ModStory {
     }
     String e = needDm();
     if (e != null) return e;
-    try {
-      ModGame.dm().terminateStory();
-      return "Story terminated";
-    } catch (Throwable t) {
-      return "End story failed: " + t;
+    if (forcing) return "A forced beat change is in progress";
+    dropBeats(0);
+    if (ModGame.activeBeat() != null) {
+      e = ModAbl.ask(ModGame.TRIP, new ModEngine.Query() {
+        public Object query() {
+          if (ModGame.activeBeat() == null || ending() != null) return null; // no scene is left to follow it
+          return ModAbl.post(ModGame.TRIP, "AbortTheBeat(int)", new Object[] { new Integer(0) }, 90, false, 10000, "menu") == null ? "Failed: Trip takes no orders" : null;
+        }
+      });
+      if (e != null) return e + "; the story ends with this scene";
     }
+    return "The story is over; both stay where they are. \"Save stageplay and exit\" (page Stageplays) ends the game";
   }
 
   /**
@@ -442,13 +565,18 @@ public final class ModStory {
     if (target.getBeatID() == 31 && !(ModGame.tension() >= 2.5f)) { // also refuses an unknown (NaN) tension
       return "Refused: CrisisP1 needs tension 3 (set tension first)";
     }
+    takeSide();
+    final Beat before = ModGame.activeBeat();
+    final boolean played = !follows(before, false, 0); // without any scene that could follow, the drama manager would not even get to this one
+    if (played && !follows(before, true, 0)) return "Refused: no scene can follow the running one yet";
 
     forcing = true;
     final Throwable[] err = new Throwable[1];
     Thread helper = new Thread("FacadeMod-forceBeat") {
       public void run() {
         try {
-          dm.failCurrentBeat(0);
+          if (played) dm.succeedCurrentBeat();
+          else dm.failCurrentBeat(0);
         } catch (Throwable t) {
           err[0] = t;
         }
@@ -488,13 +616,33 @@ public final class ModStory {
     if (helper.isAlive()) return "Force beat timed out after " + to + " ms; manual mode restored, story may be stalled";
     if (err[0] != null) return "Force beat error: " + err[0];
     Beat now = ModGame.activeBeat();
-    if (now == target) return "Forced beat " + target.getBeatID() + " " + target.getBeatName();
-    return "Force attempted; active beat is now " + describeActive();
+    if (now == target) {
+      BeatStatusWME s = ModGame.beatStatusWME(); // the drama manager has changed over; now the old scene has to stop (see endScene)
+      if (s != null) {
+        s.setAbortReason(0);
+        s.setStatus(6);
+      }
+      return "Forced beat " + target.getBeatID() + " " + target.getBeatName();
+    }
+    return now == null ? "Failed: " + standstill() : "Force attempted; active beat is now " + describeActive();
   }
 
   private static String describeActive() {
     Beat b = ModGame.activeBeat();
     return b == null ? "no active beat" : b.getBeatID() + " " + b.getBeatName();
+  }
+
+  /** Past tension 1 the game does not allow a neutral affinity (Java would stop at the next scene): picks a side by chance, as Trip does. */
+  private static String takeSide() {
+    try {
+      StoryStatusWME s = ModGame.storyStatus();
+      if (s == null || s.getAffinity() != 0 || !(ModGame.tension() > 1f)) return "";
+      int side = Math.random() < 0.5 ? -1 : 1;
+      s.setAffinity(side);
+      return "; affinity -> " + ModGame.affinityName(side);
+    } catch (Throwable t) {
+      return "";
+    }
   }
 
   // ---------------------------------------------------------------- story values
@@ -534,29 +682,38 @@ public final class ModStory {
         }
       });
     }
-    return storyValueNow("TensionStoryValueWME", value);
+    String e = value > 1f ? greeting() : null; // the crisis would mix with the opening scenes, and the evening run out of scenes later
+    return e != null ? e : storyValueNow("TensionStoryValueWME", value);
+  }
+
+  /** The four opening scenes are a fixed chain: no act but the first before they have been played. null = they have. */
+  private static String greeting() {
+    Beat b = ModGame.activeBeat();
+    if (b == null || b.getBeatID() > 3) return null;
+    return "Not now: the greeting comes first (now: " + ModBeatText.title(b.getBeatName()) + "). \"Skip beat\" takes you on, one scene at a time";
   }
 
   /**
-   * Jumps to an act (2 = tier 2, 3 = crisis): sets tension, makes affinity +-1 if neutral, then ends the current
-   * beat (method SKIP_DRAMA_MANAGER aborts it via failCurrentBeat(0); SKIP_BEAT_STATUS marks it complete).
+   * Jumps to an act (2 = tier 2, 3 = crisis): sets tension, makes affinity +-1 if neutral, then ends the current beat.
    */
-  public static String jumpToAct(final int act, final int method) {
+  public static String jumpToAct(final int act) {
     if (act != 2 && act != 3) return "Act must be 2 or 3";
     if (!ModEngine.isWorkerThread()) {
       return ModEngine.enqueue("Jump to act " + act, new ModTask() {
         public String run() {
-          return jumpToAct(act, method);
+          return jumpToAct(act);
         }
       });
     }
-    String e = needActiveBeat();
+    String e = needDm();
     if (e != null) return e;
-    int beatId = -1;
-    try {
-      beatId = ModGame.activeBeat().getBeatID();
-    } catch (Throwable ignored) {
-    }
+    Beat b = ModGame.activeBeat();
+    if (b == null && standstill().indexOf("stands still") >= 0) return goOn(act);
+    e = needActiveBeat();
+    if (e != null) return e;
+    int beatId = b.getBeatID();
+    e = greeting();
+    if (e != null) return e;
     // 31+ = crisis, therapy game, revelations, endings: aborting them breaks the ending logic
     if (beatId >= 31) return "Refused: already in Act III (beat " + beatId + " " + ModBeatText.title(ModGame.beatIdName(beatId))
         + "); jumping now would abort it";
@@ -566,20 +723,7 @@ public final class ModStory {
     } catch (Throwable ignored) {
     }
     if (!Float.isNaN(t) && t >= act) return "Refused: tension is already " + t + " (act " + (t >= 3 ? 3 : (t >= 2 ? 2 : 1)) + ")";
-    StringBuffer sb = new StringBuffer();
-    sb.append(storyValueNow("TensionStoryValueWME", (float) act));
-    try {
-      StoryStatusWME s = ModGame.storyStatus();
-      if (s != null && s.getAffinity() == 0) {
-        int side = Math.random() < 0.5 ? -1 : 1;
-        s.setAffinity(side);
-        sb.append("; affinity -> ").append(ModGame.affinityName(side));
-      }
-    } catch (Throwable ignored) {
-    }
-    sb.append("; ");
-    sb.append(method == SKIP_BEAT_STATUS ? skipBeatViaStatus(false, 0) : failBeat(0));
-    return sb.toString();
+    return endScene(false, 0, act, "Act " + (act == 2 ? "II" : "III") + ", dropped:");
   }
 
   /** Sets any StoryMemory story value by WME class name (e.g. "TensionStoryValueWME"). */

@@ -36,7 +36,7 @@ final class ModUiCharacters extends ModUiPage {
   private int gestureChar = -1, gestureCount = -1;
   // dialog
   private ModUiKit.Field dialogSearch;
-  private ModUiKit.Table dialogTable;
+  ModUiKit.Table dialogTable;
   private ModUiKit.RowsModel dialogModel;
   private ModUiKit.Lbl dialogCount;
   private ModUiKit.Switch favOnly;
@@ -55,8 +55,10 @@ final class ModUiCharacters extends ModUiPage {
     help.add(ModUiKit.text("Mood editors keep your selection: the live game value is shown separately (dot on a chip) and "
         + "never replaces what you picked. With 'Apply on click' every chip click is applied at once. 'Hold' locks the "
         + "mood with top priority until you press Release; 'Once' is a one-shot change the game may override; "
-        + "'Game' runs the characters' own SetMood behaviour. The mood drives faces, posture and the game's mood "
-        + "checks; spoken lines keep the tone they were recorded with (an 'angry' line still sounds angry)."));
+        + "'Game' runs the characters' own SetMood behaviour. "
+        + (ModScene.tonight() ? "The mood drives faces and posture; what they say, and how, is still up to the AI."
+            : "The mood drives faces, posture and the game's mood checks; spoken lines keep the tone they were recorded with "
+                + "(an 'angry' line still sounds angry).")));
     body.add(help);
     JPanel moods = ModUiKit.grid(2, 380, 12);
     editors[0] = new MoodEditor(ModGame.GRACE);
@@ -360,7 +362,7 @@ final class ModUiCharacters extends ModUiPage {
         if (o instanceof ModActions.Gesture) ModUi.result(ModActions.gesture((ModActions.Gesture) o));
       }
     }).experimental();
-    play.tip("Plays an arm gesture directly; can interrupt what the arms are doing.");
+    play.tip("Plays an arm gesture; it interrupts another one, but not a drink.");
     gestureCombo.addActionListener(new ModUiKit.Act() {
       void run() {
         updateGestureInfo();
@@ -454,12 +456,12 @@ final class ModUiCharacters extends ModUiPage {
     colMove.add(mv);
     colReset.add(ModUiKit.caption("Reset"));
     JPanel rs = ModUiKit.wrap(6, 6);
-    rs.add(live(ModUiKit.btn("Reset activations", ModUiKit.K_WARN, ModUiTheme.G_REFRESH, new ModUiKit.Act() {
+    rs.add(live(ModUiKit.btn("Stop & lower arms", ModUiKit.K_WARN, ModUiTheme.G_REFRESH, new ModUiKit.Act() {
       void run() {
-        ModUi.result(ModWorld.resetActivations(target));
+        ModUi.result(ModWorld.letGo(target));
       }
-    }).tip("Clears the character's object activations (fixes a character stuck reaching for an object). Moderate.")));
-    rs.add(live(ModUiKit.btn("Reset engine state", ModUiKit.K_DANGER, ModUiTheme.G_WARN, new ModUiKit.Act() {
+    }).tip("Ends the walk or reach the character is stuck in and lowers the arms. The scene goes on. Moderate.")));
+    rs.add(engineReset(ModUiKit.btn("Reset engine state", ModUiKit.K_DANGER, ModUiTheme.G_WARN, new ModUiKit.Act() {
       void run() {
         if (ModUi.confirm("Reset engine state", "Reset the JNI bookkeeping of " + ModGame.charName(target)
             + "?\nThis is risky: behaviours waiting for an animation callback may hang.")) {
@@ -468,9 +470,14 @@ final class ModUiCharacters extends ModUiPage {
       }
     }).tip("Risky: resets pending animation ids in the engine bridge. Not a visual reset.")));
     colReset.add(rs);
-    colReset.add(ModUiKit.text("Activations: fixes a character stuck reaching for an object. Engine state: risky last resort "
-        + "for a frozen character."));
+    colReset.add(ModUiKit.text("Stop & lower arms: for a character stuck reaching for an object. Engine state: risky last resort "
+        + "for a frozen character" + (ModScene.tonight() ? " (not in a Remastered evening)." : ".")));
     return card;
+  }
+
+  /** Not in a Remastered evening: the line being spoken would never be reported as finished, and stopping it then hangs the game. */
+  private javax.swing.JComponent engineReset(ModUiKit.Btn b) {
+    return ModScene.tonight() ? rests(b, "Only in Enhanced and Classic: in a Remastered evening it could hang the game.") : live(b);
   }
 
   private ModUiKit.Card dialogCard() {
@@ -524,7 +531,7 @@ final class ModUiCharacters extends ModUiPage {
         if (l != null) ModUi.result(ModActions.sayLine(l.charId, l.scriptId));
       }
     }).experimental();
-    sayBtn.tip("Plays the line (audio + lips) now. Best while the character is idle; the story does not know the "
+    sayBtn.tip("Plays the line (audio + lips) now, unless the character is speaking; the story does not know the "
         + "line was said. Double-click a row does the same.");
     favBtn = ModUiKit.btn("Favourite", ModUiTheme.G_STAR, new ModUiKit.Act() {
       void run() {
@@ -538,10 +545,10 @@ final class ModUiCharacters extends ModUiPage {
       }
     });
     JPanel bottom = ModUiKit.line(8);
-    bottom.add(ModUiKit.dim("Lines are decoded from the game's script tables; (words in brackets) are performance notes."),
+    bottom.add(ModUiKit.dim(ModScene.tonight() ? OLD_VOICES : "Lines are decoded from the game's script tables; (words in brackets) are performance notes."),
         ModUiKit.LineLayout.GROW);
     bottom.add(favBtn);
-    bottom.add(live(sayBtn));
+    bottom.add(recorded(sayBtn));
     c.add(bottom);
     return c;
   }
@@ -558,8 +565,7 @@ final class ModUiCharacters extends ModUiPage {
   private void updateDialogButtons() {
     boolean has = selectedLine() != null;
     favBtn.setEnabled(has);
-    if (!has) sayBtn.setEnabled(false);
-    else sayBtn.setEnabled(ModUi.snap().isLive());
+    sayBtn.setEnabled(has && !ModScene.tonight() && ModUi.snap().isLive());
   }
 
   private void filterDialog() {

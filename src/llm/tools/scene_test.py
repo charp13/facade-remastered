@@ -6,6 +6,7 @@ Covers the incremental parser, the slot allocator and WAV writer, story cards an
 scripted brain and voice on real threads: the guest speaks during generation, during synthesis, during playback, twice
 quickly; the game never answers; the model fails; the guest leaves, types, gets thrown out.
 """
+import ast
 import hashlib
 import json
 import os
@@ -26,8 +27,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BASE = os.path.dirname(HERE)
 sys.path.insert(0, BASE)
 sys.path.insert(0, HERE)
-from facadellm import book as BK, brain as B, cast as CA, choices as CH, claude_cli as CC, cloud as CL, config as C, context as CX, drama as D, eleven as E, lean as L, local as LO, resume as RS, scene as SC, slots as SL, stage as SG, story as ST  # noqa: E402
+from facadellm import book as BK, brain as B, cast as CA, choices as CH, claude_cli as CC, cloud as CL, config as C, context as CX, drama as D, eleven as E, lean as L, local as LO, ops as OP, resume as RS, scene as SC, slots as SL, stage as SG, story as ST  # noqa: E402
 
+JAVA = os.path.join(BASE, "..", "facade")
 TMP = tempfile.mkdtemp(prefix="facade-scene-test-")
 RS._path = lambda base: os.path.join(TMP, "evening.json")       # the groups of scene_test_fast.sh run side by side
 
@@ -172,6 +174,28 @@ class Slots(unittest.TestCase):
         SL.write_wav(path, y[:11025])
         with wave.open(path) as w:
             self.assertEqual((22050, 1, 2, 11025), (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()))
+
+    def test_a_slot_that_keeps_its_old_sound_is_not_used(self):
+        p, real = self.pool(3), SL.write_wav
+        old = p.slots["trip"][:2]
+        for s in old:
+            real(s.path, np.full(9000, 900, np.int16))
+
+        def write(path, pcm, rate=SL.RATE):
+            if path == old[0].path:
+                raise PermissionError("in use")
+            return real(path, pcm, rate)
+        SL.write_wav = write
+        try:
+            SL.silence_all(p)
+        finally:
+            SL.write_wav = real
+        self.assertEqual((3, 2), (len(p.slots["grace"]), len(p.slots["trip"])))
+        self.assertNotIn(old[0], p.slots["trip"])
+        for c in SL.CHARS:
+            for s in p.slots[c]:
+                with wave.open(s.path) as w:
+                    self.assertFalse(any(w.readframes(w.getnframes())), s.path)
 
     def test_split_long(self):
         t = "I told him the boxes were still in the hallway, and he said that was fine, and then he went out and bought another couch, Grace, another one, for the same wall, in the same grey."
@@ -381,6 +405,9 @@ class FakeBackend:
         self.fail, self.hard, self.why = 0, False, "boom"
         self.end = ""
         self.ask = False
+        self.says = []              # the lines of the next answers to the guest, one list for each
+        self.ends = []              # what it chooses each time when it may throw the guest out
+        self.outro = 1              # how many lines the last words have
         self.calls = []
         self.running = 0
         self.max_running = 0
@@ -422,12 +449,16 @@ class FakeBackend:
             u = messages[-1]["content"]
             new = lambda: " ".join("".join(random.choice("bdfgklmnprst") + random.choice("aeiou") for _ in range(2)) for _ in range(4))        # never the same words twice
             if re.search(r'(?<!\()end: "\w|THE END OF THE EVENING|They throw Josh out', u):
-                raw = turn(["Trip>guest neutral1 -: Goodbye number %d, get out." % k])
+                raw = turn((["Trip>guest neutral1 -: Goodbye number %d, get out." % k] + ["Grace>guest angry2 go_bar: %s." % new().capitalize(), "Trip>guest angry3 approach_player: %s." % new().capitalize()])[:self.outro])
             else:
                 raw = turn(["Grace>guest happy1 -: First thing number %d %s." % (k, new()), "Trip>Grace angry1 -: Second item is %d %s." % (k, new()),
                             "Grace>Trip hurt1 -: A third one %d %s." % (k, new())], end=self.end if "just said" in u else "")
             if self.ask:
                 raw = turn(["Grace>guest neutral1 -: What is %s?" % new()])
+            if self.says and "just said" in u:
+                raw = turn(self.says.pop(0), end=self.end)
+            if self.ends and "gone too far for good" in u:
+                raw = json.dumps(dict(json.loads(raw), end=self.ends.pop(0)))
             for i in range(0, len(raw), 9):
                 if st.closed:
                     raise B.BrainError("closed")
@@ -700,6 +731,89 @@ class Scheduler(unittest.TestCase):
         self.assertTrue(h.wait(lambda: h.of("HOLD")[-1] == "HOLD 0 0", 3))
         self.assertEqual(n, len(h.e.stats))
 
+    def last_words(self, h, text):
+        """The guest has gone too far and said one more thing after that: the answer to it is three lines long, and the first one is being spoken."""
+        h.backend.outro = 3
+        h.ev("say", text="kick me out")
+        self.assertTrue(self.answered(h, "kick me out"))
+        self.assertEqual("final", h.e.phase)
+        h.ev("say", text=text)
+        self.assertTrue(self.answered(h, text))
+        self.assertTrue(h.wait(lambda: h.e.cur.utts and h.e.cur.utts[0].t_start is not None and h.e.cur.gen_done))
+        self.assertEqual(3, len(h.e.cur.utts))
+        return h.e.cur
+
+    def test_the_last_lines_do_not_wait_for_the_guest(self):
+        """Whatever the guest shouts while they throw him out, they get to the end. The game says that somebody types and then sends the line, without an "off"."""
+        h = self.host().enter()
+        t = self.last_words(h, "make me")
+        n, t0 = len(h.of("HOLD")), time.monotonic()
+        for x in ("I like it here", "that is my chair now", "call the doorman then"):
+            h.ev("typing", on=True)
+            time.sleep(0.12)
+            h.ev("say", text=x)
+        h.ev("typing", on=True)     # and one that is never sent
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 6), "the last line was held back")
+        self.assertLess(time.monotonic() - t0, 6)
+        self.assertEqual(n, len(h.of("HOLD")))
+        self.assertTrue(all(u.state == "done" and u.t_start for u in t.utts), "every line was spoken to its end")
+        self.assertTrue(any("that is my chair now" in x for x in h.e.script), "what the guest said is in the transcript")
+
+    def test_the_last_lines_begin_while_the_guest_is_typing(self):
+        h = self.host().enter()
+        h.ev("typing", on=True)
+        self.assertTrue(h.wait(lambda: h.of("HOLD")[-1:] == ["HOLD 0 1"]))
+
+        def out():
+            h.e.story.ending, h.e.phase = "throw_out", "final"
+        h.e.call(out)
+        self.assertTrue(h.wait(lambda: h.of("HOLD")[-1] == "HOLD 0 0", 1))
+
+    def test_a_line_that_is_ready_waits_a_few_seconds_at_most(self):
+        """The guest types and types: the answer to the line before is spoken all the same, but nobody begins something new."""
+        h = self.host(lineHoldMs=700).enter()
+        h.backend.first = 0.2
+        h.ev("say", text="is that lamp new")
+        h.ev("typing", on=True)
+        self.assertTrue(self.answered(h, "is that lamp new"))
+        t = h.e.cur
+        self.assertIsNone(t.utts[0].t_start, "a moment of patience")
+        self.assertTrue(h.wait(lambda: t.finished, 5))
+        self.assertTrue(all(u.state == "done" and u.t_start for u in t.utts))
+        self.assertTrue(h.e.typing)
+        h.e.call(lambda: setattr(h.e, "next_at", h.e.clock.now()))
+        self.assertFalse(h.wait(lambda: h.e.cur is not t, 1.5))
+        h.ev("say", text="or was it always there")
+        self.assertTrue(self.answered(h, "or was it always there"))
+        self.assertTrue(h.wait(lambda: h.e.cur.utts[0].t_start is not None, 1))
+
+    def test_a_line_nobody_answers_lets_go_too(self):
+        """Every line that arrives ends the waiting, also one that is no line of the play."""
+        h = self.host().enter()
+        for x in ("", "   "):
+            h.ev("typing", on=True)
+            self.assertTrue(h.wait(lambda: h.of("HOLD")[-1:] == ["HOLD 0 1"]))
+            h.ev("say", text=x)
+            self.assertTrue(h.wait(lambda: h.of("HOLD")[-1] == "HOLD 0 0", 1))
+            self.assertFalse(h.e.typing)
+        h.ev("typing", on=True)
+        h.ev("left")
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 8), "the guest is gone: nobody waits for what he was typing")
+
+    def test_a_hug_does_not_stop_the_ending(self):
+        h = self.host().enter()
+
+        def end():
+            h.e.story.ending, h.e.phase = "truth", "final"
+            h.e._interrupt()
+            h.e.cur = h.e._new_turn("final", commit=True, end="truth")
+        h.e.call(end)
+        self.assertTrue(h.wait(lambda: h.e.cur.kind == "final" and h.cur is not None))
+        h.ev("gesture", g="hug", to="grace")
+        self.assertTrue(h.wait(lambda: h.e.cur.kind == "event", 2))
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 8), "the evening never ended")
+        self.assertTrue(h.of("ENDING")[0].startswith("ENDING 0 truth"))
+
     def test_silence_is_filled(self):
         h = self.host().enter()
         n = len(h.of("VOICE"))
@@ -859,6 +973,17 @@ class Scheduler(unittest.TestCase):
         h.ev("object", a="pickup", o="phone")
         self.assertTrue(h.wait(lambda: any("It's your mother" in x for x in h.of("NOTICE")), 3))
 
+    def test_a_ringing_phone_does_not_wait_for_a_long_line(self):
+        h = self.host(lineHoldMs=600).enter()
+        h.e.offered = True
+        h.e.call_planned, h.e.ring_plan = True, {"at": 0.0, "who": "grace", "what": "It is the piano teacher.", "woman": True, "lines": ["Is this a bad time?"], "act": None, "ask": True}
+        h.ev("say", text="nice couch")
+        self.assertTrue(h.wait(lambda: any("phone_ring" in x for x in h.of("ACT")), 15))
+        h.ev("typing", on=True)
+        self.assertTrue(h.wait(lambda: any("The phone is ringing" in x for x in h.backend.calls), 5))
+        self.assertTrue(h.wait(lambda: h.e.cur and "The phone is ringing" in h.e.cur.note and h.e.cur.utts and h.e.cur.utts[0].t_start is not None, 6), "it rings, and nobody says a word")
+        self.assertTrue(h.e.typing)
+
     def test_the_guest_picks_up_the_phone(self):
         h = self.host().enter()
         h.e.offered = True
@@ -943,6 +1068,986 @@ class Scheduler(unittest.TestCase):
         h.e.handle("SCENE", 0, {"op": "stop"})
         self.assertTrue(h.wait(lambda: h.e.phase == "off"))
         h.start(seed=7)
+
+
+class Drinks(unittest.TestCase):
+    """He promised one, went behind the bar and stood there: whoever wants another drink gets a real one, or a no."""
+
+    def setUp(self):
+        self.t, self.h = [1000.0], None
+
+    def tearDown(self):
+        if self.h:
+            self.assertEqual([], self.h.problems)
+            self.h.close()
+
+    # -- the rules, without an engine
+    def stage(self, guest=True, trip=True, grace=True):
+        """A minute after the first round."""
+        g = SG.Stage(lambda: self.t[0], random.Random(1))
+        g.name, g.gender, g.t_enter, g.zone = "Jane", "female", 40.0, "living"
+        g.did("trip", "make_drinks")
+        g.glasses(True, True, True)
+        g.glasses(guest, trip, grace)
+        self.t[0] += 60
+        return g
+
+    def trip(self, g, text, do="-", who="trip"):
+        return g.body(B.Line(0, who, "guest", "neutral", 1, do), text, do, 3)[0]
+
+    def test_what_is_a_wish(self):
+        """In any ordinary wording, also after "no thanks" to something else, and also when it only says that there is none."""
+        for t in ("no thank you, but i want more wine", "no thank you give me a scotch", "nah give me a scotch", "no lets get drunk", "there's no wine in my glass", "trip i've got nothing to drink", "my glass is empty", "where's my drink",
+                  "i never got my drink", "another beer", "can i get another one of those martinis", "pour me one more", "trip pour me a drink", "could you make me a drink", "i wouldn't mind a drink",
+                  "why don't we have another drink", "i don't want wine, give me vodka", "top me up", "whiskey please", "more wine", "how about another round"):
+            for glass in ((True, True, True), (False, True, True), (False, False, True), (False, False, False)):
+                self.assertTrue(self.stage(*glass).wants_drink(t), (t, glass))
+        for t in ("no thanks", "no more drinks for me", "i don't want another drink", "nice drink", "this wine is great", "you make good drinks", "how is your drink", "grace has had too much wine",
+                  "what did you put in this drink", "i already have a drink", "you need a drink", "are you drunk", "one more question", "don't give me a drink", "another question"):
+            for glass in ((True, True, True), (False, True, True), (False, False, False)):
+                self.assertFalse(self.stage(*glass).wants_drink(t), (t, glass))
+        g = self.stage()
+        self.assertFalse(g.wants_drink("yes please"))
+        g.heard("guest", "Another drink, Jane?")
+        for t in ("yes please", "sure", "why not", "one more"):
+            self.assertTrue(g.wants_drink(t), t)
+        self.assertFalse(g.wants_drink("no i'm good"))
+        for glass in ((True, True, True), (False, True, True)):          # 1.0.1 knew these, before the first round
+            for t in ("wine would be nice", "a drink sounds good", "you got any beer", "you did not give me a drink", "nobody gave me a drink", "do you have any vodka", "i'd take a glass of red"):
+                self.assertTrue(self.stage(*glass).wants_drink(t), t)
+            for t in ("a quiet evening would be nice", "that sounds good to me", "you got any regrets", "you did not give me an answer", "let me take a shot at this", "you got the good glasses"):
+                self.assertFalse(self.stage(*glass).wants_drink(t), t)
+
+    def test_yes_to_another_question_orders_nothing(self):
+        def said(q, a):
+            g = self.stage()
+            g.heard("guest", q)
+            self.t[0] += 5
+            return g.wants_drink(a)
+        for q in ("Do you want a drink?", "What can I get you?", "Another one?", "Scotch, wine, champagne?", "Would you like some wine?", "Can I top you up?", "You thirsty?", "How about a martini?", "Can I offer you a glass of wine?",
+                  "Shall I open a bottle?"):
+            self.assertTrue(said(q, "yes please"), q)
+        for q in ("Do you think he drinks too much?", "Do you know what he did with the wine at our wedding?", "Would you leave a woman over one glass of wine?", "Another lie, Trip?", "Do you see another way out of this?",
+                  "Do you want to hear another one of his stories?", "Do you remember the night with the martinis?", "Do you like the wine?", "Can I tell you another story?", "Is that your second glass?"):
+            self.assertFalse(said(q, "yes definitely"), q)
+        for a in ("yes he is lying", "sure he does", "please stop it", "fine then leave him", "one of you is lying", "ok but why is she sad"):
+            self.assertFalse(said("Do you want a drink?", a), a)
+
+    def test_the_wish_is_taken_back(self):
+        for t in ("i'll pass then", "no more for me", "water is fine", "not thirsty anymore", "let's not drink", "never mind", "never mind the drink then", "forget it trip", "no thanks then", "no thank you", "i changed my mind", "i don't want it anymore", "actually no", "skip the drink"):
+            g = self.stage(False)
+            self.assertFalse(g.withdraws(t), "there was no wish")
+            g.asked()
+            self.assertTrue(g.withdraws(t), t)
+            self.assertFalse(g.wants_drink(t), t)
+        g.withdrawn()
+        self.assertFalse(g.wishing() or g.unserved())
+        g.asked()
+        for t in ("never mind the couch, where's my drink", "why are you two fighting", "i don't want to fight", "forget about him grace", "ok", "hurry up"):
+            self.assertFalse(g.withdraws(t), t)
+
+    def test_yes_and_no(self):
+        for t in ("No.", "No, buddy. You've had enough.", "The bar's closed.", "I'm not pouring you anything.", "Not another drop.", "Get it yourself.", "You can have water.", "I won't make you a drink.",
+                  "No more scotch for you.", "I'll pour that glass down the sink."):
+            self.assertTrue(SG.refuses(t), t)
+            self.assertEqual(-1, SG.verdict([("grace", "Look at him."), ("trip", t)]), t)
+        for t in ("Sure.", "No problem. One scotch.", "Fine. One drink.", "No. Oh, fine. I'll get you one.", "No, no, sit, I'll pour you one.", "Why not. Another round.", "He gets a small glass, and that's it.",
+                  "A glass of red. I'll do it.", "You don't have a drink yet! Let me fix that.", "Don't worry, I'll get you a fresh glass."):
+            self.assertFalse(SG.refuses(t), t)
+            self.assertEqual(1, SG.verdict([("trip", t), ("grace", "He's had enough.")]), t)
+        for t in ("That was some speech.", "First time I hear that.", "If she wants to go, let her go.", "When we met, you were kinder."):
+            self.assertEqual(0, SG.verdict([("trip", t), ("grace", "I never said that.")]), "nobody said a word about it")
+        for t in ("Later.", "Apology first.", "When you've said sorry.", "I'll pour you one once you sit down."):
+            self.assertIsNone(SG.verdict([("trip", t)]), t)
+        self.assertEqual((None, 0), (SG.verdict([("trip", "First you say hello to my wife.")]), SG.verdict([("trip", "First you say hello to my wife.")], 2)), "putting it off works once")
+        self.assertIsNone(SG.verdict([("trip", "Not until you say sorry.")], 2), "a no that can end")
+
+    def test_a_polite_no(self):
+        for t in ("I don't think so.", "I'd rather not.", "Let's not.", "That's enough.", "We're out of vodka.", "There's nothing left.", "I'm afraid not.", "Better not.", "Out of the question.", "We're all out.", "The bottle is empty.",
+                  "Nice try.", "I can't, sorry.", "That's plenty for one evening.", "I don't think that's a good idea."):
+            self.assertEqual(-1, SG.verdict([("trip", t, "guest")]), t)
+        for t in ("That's enough about my mother.", "There's nothing left to say.", "We're out of time, Jane.", "Never mind the couch.", "You've got plenty of time.", "I can't sleep anymore."):
+            self.assertEqual(0, SG.verdict([("trip", t, "guest")]), t)
+        self.assertEqual(0, SG.verdict([("trip", "No. I never said that.", "grace")]), "that no is for his wife")
+        self.assertEqual(-1, SG.verdict([("grace", "Don't you dare pour another one.", "trip")]))
+        for t in ("Of course I love you.", "You got it wrong.", "Why not ask her?", "Absolutely everybody knew."):
+            self.assertEqual(0, SG.verdict([("trip", t, "guest")]), t + " (no yes)")
+        for t, no in (("Afraid that's not happening.", True), ("It's not that kind of evening.", True), ("Fine, but don't tell Grace.", False), ("Don't mind if I do.", False), ("Two fingers of the good stuff, then.", False)):
+            self.assertEqual(no, SG.doubtful([("trip", t, "guest")]), t)
+
+    def test_go_bar_with_a_wish_pours(self):
+        """The action that only walks, in a line about the drink that was asked for."""
+        for glass in ((True, True, True), (False, True, True), (False, False, True)):
+            for t in ("A glass of red, of course.", "One for the lady. Fine.", "Ten years, and it's always the same."):
+                g = self.stage(*glass)
+                g.asked()
+                self.assertEqual("refill", self.trip(g, t, "go_bar"), (glass, t))
+        g = self.stage(False, False, False)
+        g.asked()
+        self.assertEqual("make_drinks", self.trip(g, "Fine.", "go_bar"), "all the glasses are back on the bar")
+        g = self.stage()
+        self.assertEqual("go_bar", self.trip(g, "Ten years, and it's always the same.", "go_bar"), "nobody wants anything: a walk stays a walk")
+        g.asked()
+        for t in ("No. You've had enough.", "The bar's closed."):
+            self.assertNotIn(self.trip(g, t, "go_bar"), ("refill", "make_drinks", "go_bar"), "he said no, so he does not go")
+        g.place["trip"] = ("go_kitchen", self.t[0] + 60)
+        self.assertEqual("refill", self.trip(g, "I'll get you one.", "come_back"), "straight from the kitchen to the bar")
+
+    def test_one_wish_one_drink(self):
+        g = self.stage()
+        g.asked()
+        g.did("trip", self.trip(g, "Coming right up.", "go_bar"))
+        self.assertIn("Trip is making Jane a drink, it is not there yet", facts(g))
+        self.assertEqual("-", self.trip(g, "I'll pour you another.", "make_drinks"), "he is on it")
+        g.asked()                       # "where is it?"
+        self.assertIsNone(g.pour_verb())
+        g.fill()
+        self.assertFalse(g.wishing(), "asked twice, meant once")
+        self.t[0] += 5
+        self.assertEqual("-", self.trip(g, "Cheers to the wine.", "make_drinks"), "the glass is full")
+        self.assertEqual("go_bar", self.trip(g, "Nothing like a cold glass.", "go_bar"))
+        self.assertNotIn(self.trip(g, "A glass of red. I'll do it.", "go_bar"), ("go_bar", "refill"), "he does not go and stand there either")
+        self.t[0] += 60
+        self.assertEqual("refill", self.trip(g, "A glass of red. I'll do it.", "go_bar"), "what he says he does")
+        g.asked()
+        self.assertEqual("refill", self.trip(g, "Another one, sure.", "go_bar"), "a new wish")
+
+    def test_her_own_old_glass_is_no_new_drink(self):
+        g = self.stage(False)
+        g.asked()
+        g.glasses(True, True, True)
+        self.assertFalse(g.given)
+        self.assertTrue(g.wishing(), "she took the empty one from the table")
+
+    def test_a_drink_that_does_not_exist(self):
+        """Nobody says that it is there when nobody made it: he says that he makes it, and does."""
+        for t in ("It's behind the bar. Help yourself.", "Your drink is ready.", "Here you go. One scotch.", "I poured you a fresh one, it's on the counter.", "Your martini is getting warm."):
+            for asked in (False, True):
+                g = self.stage(False)
+                g.filled = -1e9         # she has never had one
+                if asked:
+                    g.asked()
+                elif re.search("^It|Here you go", t):
+                    self.assertEqual(t, g.honest("trip", t, "Jane"), "without a wish that can mean anything")
+                    continue
+                x = g.honest("trip", t, "Jane")
+                self.assertNotEqual(t, x)
+                self.assertNotRegex(x, "the bar|the counter|ready|warm|Here you go|elp yourself")
+                self.assertEqual("refill", self.trip(g, x), (t, x))
+        g = self.stage(False)
+        g.asked()
+        self.assertRegex(g.honest("grace", "It's on the counter. Now, where were we?", "Jane"), r"^Trip, .*Jane a drink.* Now, where were we\?$")
+        g.did("trip", "refill")
+        self.assertRegex(g.honest("trip", "Here you go, Jane.", "Jane"), "coming|still")
+        g.offer()
+        self.assertEqual("Here you go, Jane.", g.honest("trip", "Here you go, Jane.", "Jane"), "he is holding it out")
+        g = self.stage(False)
+        g.fill()
+        g.on_bar = True
+        self.assertEqual("Your glass is on the bar.", g.honest("trip", "Your glass is on the bar.", "Jane"), "there it stands")
+        for t in ("The bar was my idea.", "My glass is on the bar.", "What will you have to drink?", "Here's the thing.", "I made one mistake."):
+            g = self.stage(False)
+            g.asked()
+            self.assertEqual(t, g.honest("trip", t, "Jane"))
+
+    # invented lines of an audit: ordinary talk about glasses, bottles and the bar
+    TRUE = ("There you go again, Trip.", "There you go, turning it into a joke.", "You left the bottle on the counter again.", "There was one glass on the table when I came home. One.", "I found a wine glass on the table with lipstick on it.",
+            "The champagne is right there in the photograph, look.", "I made one mistake, and you poured it into every glass since.", "I put the wine rack up myself.", "I left my drink on the bar and never touched it.",
+            "It's ready when you are ready to be honest.", "Is it ready, Trip?", "My mother brought that bottle.", "I poured my whole savings into this place, and you poured a drink.", "You think it's waiting for us somewhere?",
+            "He was at the bar for three hours. The bar, not the office.", "Your glass is right where you left it, Trip.", "I set the glass down and walked out of the party.", "It's cold in here, or is it me?", "I left the glass on the table so he would see it.",
+            "The wine is there to make you forget the food.", "Who left the bottle there?", "We spilled wine right there, on the white rug.", "We had one bottle there for ten years.", "I've made up my mind about the glass table.",
+            "Here you are, on a Tuesday, watching us argue about a wine rack.", "Here you are at last.", "A drink is waiting for whoever tells the truth first.", "The Scotch is behind the bar if he remembers how to pour.",
+            "There's a bottle behind the bar he thinks I don't know about.", "Every glass there has a story, and none of them is nice.", "Look at that, his glass is ready for a rescue party.", "I made the drinks at our wedding, all two hundred.",
+            "Grace, the wine on the table was a gift from my boss.", "I made a list. It's on the table.", "I put your letter on the counter, unopened.", "There you go. You see? She laughs.", "There are two bottles of champagne on the bar.")
+
+    def test_true_sentences_stay_as_they_are(self):
+        """A lie that is missed does less harm than a true sentence that is replaced by "I'll get you one"."""
+        def stages():
+            for what in ("early", "early, talked about it", "wish", "wish, no glass", "mixing", "put down"):
+                g = SG.Stage(lambda: self.t[0], random.Random(1)) if what.startswith("early") else self.stage("no glass" not in what and what != "put down")
+                if what.endswith("about it"):
+                    g.drink_talk = self.t[0] - 5
+                elif "wish" in what:
+                    g.asked()
+                elif what == "mixing":
+                    g.did("trip", "refill")
+                yield what, g
+        for what, g in stages():
+            for t in self.TRUE:
+                self.assertEqual(t, g.honest("grace", t, "Jane"), what)
+        g = self.stage(False)
+        self.assertEqual("Your glass is on the table.", g.honest("grace", "Your glass is on the table.", "Jane"), "her own, she has put it down")
+        g.asked()
+        self.assertEqual("Your drink is ready.", g.honest("grace", "Your drink is ready.", "Jane", "trip"), "not said to the guest")
+        d, bad = os.path.join(BASE, "data", "story_cards"), []
+        for f in sorted(os.listdir(d)):
+            with open(os.path.join(d, f), encoding="utf-8") as x:
+                bad += [s for t in re.findall(r'"((?:[^"\\]|\\.)*)"', x.read()) for s in SG.sentences(t) if g.honest("trip", s, "Jane") != s]
+        self.assertEqual([], bad)
+
+    def test_grace_says_that_she_pours(self):
+        """She has no way to do it in the game: she goes along, and Trip makes it."""
+        g = self.stage()
+        for t, do in (("I'll pour you another.", "-"), ("Leave it to me.", "make_drinks"), ("Sit. I'll do it.", "go_bar")):
+            g.asked()
+            self.assertEqual("refill", g.pours("grace", t, do))
+            self.assertEqual("go_bar", self.trip(g, t, do, "grace"))
+        self.assertIsNone(g.pours("grace", "No. You've had enough.", "go_bar"))
+
+    # -- the engine
+    def host(self, *says):
+        self.h = h = Host().start().enter()
+        h.e.offered = h.e.call_planned = True
+        h.backend.says = [list(x) for x in says]
+        h.ev("glasses", guest=False, trip=False, grace=True)
+        self.assertTrue(h.wait(lambda: h.e.stage.glass["grace"], 3))
+        h.e.stage.got_at -= 60
+        return h
+
+    def orders(self, h):
+        return [x for x in h.of("ACT") + h.of("VOICE") if re.search(r" (?:make_drinks|refill)\b", x)]
+
+    def over(self, h, text):
+        return h.wait(lambda: h.e.cur and h.e.cur.answers and text in h.e.cur.note and h.e.cur.finished, 8)
+
+    def test_the_whole_way(self):
+        """Without a glass: promised with go_bar, really made, handed over; the next wish brings the next one, and nothing else does."""
+        h = self.host(["Grace>guest neutral1 face_player: Fine by me, as long as he behaves.", "Trip>guest happy1 go_bar: Red wine for our guest, coming up."], ["Trip>guest happy1 -: Told you so."],
+                      ["Trip>guest happy1 go_bar: Sure, one more."])
+        h.ev("say", text="no thank you but i want a refill")
+        self.assertTrue(h.wait(lambda: self.orders(h), 6), h.lines[-6:])
+        self.assertTrue(self.over(h, "i want a refill"))
+        self.assertFalse(any(" go_bar " in v for v in h.of("VOICE")), "no walk without a drink")
+        h.ev("offer")
+        h.ev("glasses", guest=True, trip=False, grace=True)
+        h.ev("drinks", ok=True)
+        self.assertTrue(h.wait(lambda: any("(Trip gives Josh a drink.)" in x for x in h.e.script), 3))
+        h.ev("say", text="this scotch is great")
+        self.assertTrue(self.over(h, "this scotch is great"))
+        self.assertEqual(1, len(self.orders(h)), self.orders(h))
+        self.assertEqual(1, sum("Trip gives Josh" in x or "fills Josh" in x for x in h.e.script), "written once")
+        h.ev("say", text="another one please, trip, a scotch")
+        self.assertTrue(h.wait(lambda: len(self.orders(h)) == 2, 6), "with a glass in the hand")
+        h.ev("drinks", ok=True)
+        self.assertTrue(h.wait(lambda: any("fills Josh's glass again" in x for x in h.e.script), 3))
+
+    def test_no_means_no(self):
+        h = self.host(["Trip>guest angry1 go_bar: No. You've had enough, buddy."], ["Trip>guest neutral1 go_bar: That was some speech."], ["Trip>guest neutral1 -: All right. One drink."])
+        h.ev("say", text="give me a vodka")
+        self.assertTrue(self.over(h, "give me a vodka"))
+        self.assertFalse(any(" go_bar " in v for v in h.of("VOICE")), "he does not go")
+        h.ev("say", text="you are a good man")
+        self.assertTrue(self.over(h, "you are a good man"))
+        self.assertEqual([], self.orders(h))
+        h.ev("say", text="come on trip, just one drink")
+        self.assertTrue(h.wait(lambda: self.orders(h), 6), "he can change his mind")
+
+    def test_never_mind(self):
+        h = self.host(["Trip>guest neutral1 -: First tell me where you have been."], ["Trip>guest neutral1 -: As you like."], ["Trip>guest neutral1 -: Work is work."])
+        h.ev("say", text="can i have a drink")
+        self.assertTrue(self.over(h, "can i have a drink"))
+        self.assertTrue(h.e.stage.wishing(), "he has only put it off")
+        h.ev("say", text="never mind the drink then")
+        self.assertTrue(self.over(h, "never mind the drink then"))
+        h.ev("say", text="so how is work")
+        self.assertTrue(self.over(h, "so how is work"))
+        self.assertEqual([], self.orders(h))
+
+    def test_bad_news_and_insults_order_nothing(self):
+        """There is a drink in them, but nobody goes to the bar now, or for the harmless line after it."""
+        h = self.host(["Grace>guest hurt2 -: I am so sorry."], ["Trip>guest angry2 -: Excuse me?"], ["Trip>guest neutral1 -: The rain has been awful all week."])
+        h.e.stage.served = 0
+        h.e.stage.glass = {"guest": False, "trip": False, "grace": False}
+        for t in ("my dad died, too much vodka", "you smell like cheap wine loser", "why is it so quiet"):
+            h.ev("say", text=t)
+            self.assertTrue(self.over(h, t))
+            self.assertFalse(h.e.stage.wishing(), t)
+        self.assertEqual([], self.orders(h))
+
+    def test_the_couple_decides(self):
+        """No list knows every wish. When the guest's line can be one and the couple says yes to it, or chooses the action, the drink is made, also right after the first glass."""
+        def after(line, text, do="-", who="trip", later=0):
+            g = self.stage()                    # the first glass came a minute ago
+            if g.wants_drink(line):
+                g.asked()
+            else:
+                g.said(line)
+            self.t[0] += 3 + later
+            return g.pours(who, text, do)
+        for t in ("whiskey sour thx", "red wine if you have it", "got wine", "drink time", "hook me up with a whiskey", "one sip of that brandy", "i'd say it is time for port", "that bourbon looks lonely", "what is she having, a merlot"):
+            self.assertEqual("refill", after(t, "Coming right up, Jane."), t)
+            self.assertEqual("refill", after(t, "I'll get you one."), t)
+            self.assertEqual("refill", after(t, "Let me see.", "make_drinks"), t)
+            self.assertEqual("refill", after(t, "I'll pour you one.", who="grace"), t)
+            self.assertIsNone(after(t, "No. You've had enough.", "make_drinks"), "his no wins")
+            self.assertIsNone(after(t, "Tell me about your mother."), t)
+        self.assertEqual("refill", after("the usual my friend", "Let me see.", "make_drinks"), "he has understood something that we have not")
+        self.assertEqual("refill", after("the usual my friend", "Coming right up."))
+        self.assertIsNone(after("one sip of that brandy", "I'll get you one.", later=30), "that was half a minute ago")
+        for t in ("no", "no thanks", "never mind", "i don't want wine", "no more wine for me", "water is fine"):         # the guest's no wins as well
+            for x, do in (("Coming right up, Jane.", "-"), ("I'll get you one.", "-"), ("Let me see.", "make_drinks")):
+                self.assertIsNone(after(t, x, do), t)
+        for t in ("is this wine french", "i love your bourbon trip", "grace hates it when you drink"):
+            self.assertIsNone(after(t, "Of course."), "a yes to something else: " + t)
+
+    def test_the_second_drink_comes(self):
+        for do in ("-", "make_drinks"):
+            h = self.host(["Trip>guest happy1 %s: Coming right up, Josh." % do], ["Trip>guest happy1 -: Sure, sure."])
+            h.ev("glasses", guest=True, trip=True, grace=True)
+            self.assertTrue(h.wait(lambda: h.e.stage.glass["guest"], 3))
+            h.e.stage.filled = h.e.clock.now() - 50
+            h.ev("say", text="one sip of that brandy")
+            self.assertTrue(h.wait(lambda: self.orders(h), 6), do)
+            h.ev("drinks", ok=True)
+            self.assertTrue(self.over(h, "one sip of that brandy"))
+            h.ev("say", text="so how is work")
+            self.assertTrue(self.over(h, "so how is work"))
+            self.assertEqual(1, len(self.orders(h)), "one drink")
+            self.assertEqual([], h.problems)
+            h.close()
+
+    def test_the_bar_does_not_work(self):
+        """The game cannot do it: he tries again, then he leaves the bar and says so. Nobody believes that there is a drink."""
+        h = self.host(["Trip>guest happy1 go_bar: It's waiting on the counter. Cheers."])
+        h.e.pour_tries = 3              # the tries: test_a_drink_that_was_asked_for_is_made
+        h.ev("say", text="my glass is empty")
+        self.assertTrue(h.wait(lambda: self.orders(h), 6))
+        self.assertFalse(any("counter" in v for v in h.of("VOICE")), "it was not true")
+        self.assertTrue(self.over(h, "my glass is empty"))
+        n = h.backend.n
+        h.ev("drinks", ok=False, why="he could not take the glass")
+        self.assertTrue(h.wait(lambda: any(x.endswith(" 1 come_back") for x in h.of("ACT")), 3))
+        self.assertTrue(h.wait(lambda: any("could not make the drink" in x for x in h.backend.calls[n - 1:]), 12), "both of them know it")
+        self.assertIn("nobody else", facts(h.e.stage))
+        self.assertEqual(1, len(self.orders(h)))
+
+
+class Expressions(unittest.TestCase):
+    """A guest who typed "yes" two dozen times stopped the engine for 40 seconds: two alternatives of one repeat knew the word. Every regular expression of the
+    engine is given long repeats of what it looks for, and must be done with 400 characters in 5 ms."""
+    try:
+        import re._constants as K
+        import re._parser as P
+    except ImportError:
+        import sre_constants as K
+        import sre_parse as P
+
+    def found(self, mod):
+        """All of a module: its constants, and what stands inside its functions."""
+        out = {}
+
+        def add(name, x):
+            if isinstance(x, re.Pattern):
+                out.setdefault((x.pattern, x.flags), (name, x))
+            elif isinstance(x, (dict, list, tuple)):
+                for k, v in x.items() if isinstance(x, dict) else enumerate(x):
+                    add("%s[%s]" % (name, k), v)
+        for n, v in vars(mod).items():
+            add(n, v)
+        with open(mod.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for c in ast.walk(tree):
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and getattr(c.func.value, "id", "") == "re" and c.args and isinstance(c.args[0], ast.Constant):
+                add("line %d" % c.lineno, re.compile(c.args[0].value, re.I))
+        return list(out.values())
+
+    def text(self, tree, pump=None, times=1, pick=None):
+        """Something that the expression matches, or nearly. pump: the repeat to repeat; pick: which of its alternatives, else any."""
+        K, r, out = self.K, self.rng, []
+        for op, av in tree:
+            if op is K.LITERAL:
+                out.append(chr(av))
+            elif op in (K.NOT_LITERAL, K.ANY):
+                out.append("b")
+            elif op is K.IN:
+                o, v = r.choice(av)
+                out.append(chr(v) if o is K.LITERAL else chr(v[0]) if o is K.RANGE else {K.CATEGORY_WORD: "a", K.CATEGORY_DIGIT: "1"}.get(v, " ") if o is K.CATEGORY else r.choice("a "))
+            elif op is K.BRANCH:
+                out.append(self.text(av[1][pick % len(av[1])] if pick is not None and pump is None else r.choice(av[1]), pump, times, pick))
+            elif op is K.SUBPATTERN:
+                out.append(self.text(av[-1], pump, times, pick))
+            elif op in (K.MAX_REPEAT, K.MIN_REPEAT):
+                here = av[2] is pump
+                out += [self.text(av[2], None if here else pump, times, pick) for _ in range(times if here else r.randint(av[0], min(av[1], av[0] + 1)))]
+        return "".join(out)
+
+    def repeats(self, tree):
+        """(repeat, number of its alternatives)"""
+        K, out = self.K, []
+
+        def width(t):
+            return max([1] + [max([len(av[1])] + [width(b) for b in av[1]]) if op is K.BRANCH else width(av[-1]) if op in (K.SUBPATTERN, K.MAX_REPEAT, K.MIN_REPEAT) else 1 for op, av in t])
+
+        def walk(t):
+            for op, av in t:
+                if op in (K.MAX_REPEAT, K.MIN_REPEAT):
+                    if av[1] > 1:
+                        out.append((av[2], width(av[2])))
+                    walk(av[2])
+                elif op is K.SUBPATTERN:
+                    walk(av[-1])
+                elif op is K.BRANCH:
+                    for b in av[1]:
+                        walk(b)
+        walk(tree)
+        return out
+
+    def slowest(self, rx, limit):
+        """(seconds, text); it stops at the first text over the limit, before one takes for ever: ten characters more take four times as long."""
+        def seconds(t):
+            a = time.perf_counter()
+            rx.search(t)
+            return time.perf_counter() - a
+        tree, worst = self.P.parse(rx.pattern, rx.flags & ~re.U), (0, "")
+        for body, n in [(None, 6)] + self.repeats(tree):
+            for pick in list(range(n)) + [None, None]:
+                for size in (35, 45, 55, 65, 75, 90, 110, 140, 200, 280, 400):
+                    if body is None:
+                        one = self.text(tree) + " "
+                        t = one * (size // len(one) + 1)
+                    else:
+                        t = self.text(tree, body, max(1, size // max(1, len(self.text(body, None, 1, pick)))), pick)
+                    for t in (t[:size], t[:size] + " kiss me"):
+                        s = seconds(t)
+                        if s > limit:           # the computer may have been busy
+                            s = min([s] + [seconds(t) for _ in range(3)])
+                        worst = max(worst, (s, t))
+                        if s > limit:
+                            return worst
+        return worst
+
+    def setUp(self):
+        self.rng = random.Random(1)
+        rx, t = re.compile(r"(?:(?:ab|b|c)\W*)*d", re.I), "ab c " * 4000
+
+        def one():
+            a = time.perf_counter()
+            rx.match(t)
+            return time.perf_counter() - a
+        self.limit = 0.005 * max(1.0, min(one() for _ in range(9)) / 0.0025)        # 2.5 ms where the limit was set; a slower computer gets more
+
+    def test_the_test_finds_it(self):
+        s, t = self.slowest(re.compile(r"^\W*(?:yes|please|ok)(?:\W+(?:(?:yes|please|ok)|yes|please|then))*\W*$", re.I), self.limit)
+        self.assertGreater(s, self.limit)
+        self.assertLess(len(t), 120)
+
+    def test_none_of_them_stands_still(self):
+        for mod in (SG, SC, ST, L):
+            for name, rx in self.found(mod):
+                s, t = self.slowest(rx, self.limit)
+                self.assertLess(s, self.limit, "%s %s: %.1f ms for %r" % (mod.__name__, name, 1000 * s, t))
+
+    def test_whatever_the_guest_types(self):
+        g = SG.Stage(time.monotonic, random.Random(1))
+        for w in ("yes", "please", "yes please", "another", "drink", "never mind", "no", "no more", "wine or", "sure thing", "i want", "give me", "ok then", "ha", "?", "...", "a"):
+            for n in (10, 40, 133):
+                t = " ".join([w] * n)[:400]
+                a = time.perf_counter()
+                g.heard("guest", "Do you want a drink?")
+                g.wants_drink(t), g.withdraws(t), g.said(t), g.asked(), g.honest("trip", t, "Jane"), g.pours("trip", t), SG.verdict([("trip", t, "guest")]), SG.doubtful([("trip", t, "guest")])
+                self.assertLess(time.perf_counter() - a, 40 * self.limit, t[:60])
+
+
+class RealEvenings(unittest.TestCase):
+    """What went wrong in real evenings (25 December 2026). Every line in here is invented."""
+
+    def setUp(self):
+        self.h, self.t = None, [100.0]
+
+    def tearDown(self):
+        if self.h:
+            self.assertEqual([], self.h.problems)
+            self.h.close()
+
+    def brief(self, cid="the_suitcase", small=False):
+        st = story(cid, t=self.t)
+        return st, st.stage, (LO.LocalBrief if small else L.Brief)(BASE, st, st.stage)
+
+    def look(self, st, b, cls=D.Director, **k):
+        """A director who has just looked at the evening."""
+        view = dict({"guest": "wants company", "about": "the boat", "worn": [], "next": "Trip tells Grace that he sold the sailing boat to pay the dentist.", "out": [], "ending": "truth", "how": "They sit.", "ready": 0}, **k)
+        d = cls(types.SimpleNamespace(side=lambda *a, **kw: view), b, st, "normal", post=lambda f: f())
+        d.look(["GRACE: Hi."], 3, 2.0)
+        end = time.monotonic() + 2
+        while d.busy and time.monotonic() < end:
+            time.sleep(0.005)
+        return d
+
+    # -- thrown out
+    def test_thrown_out_in_so_many_words(self):
+        for t in ("Get out.", "I said get out.", "I said: leave.", "I told you to leave.", "We asked you to go.", "She said get out. Now.", "Enough, Jane, get out of our home.", "Out! This minute!", "Out, Jane.", "There's the door, and here is your hat.", "Get your coat, please. You're leaving.", "Leave my apartment. I mean it.", "Out. Before I call the doorman.",
+                  # politely
+                  "I want you to leave. Now.", "Please leave.", "I think you should leave.", "I think it's time for you to go.", "I'm asking you to leave.", "You're not welcome here anymore.", "Here's your coat.", "Get your things.", "We're done. Goodnight, Jane.",
+                  "The elevator is down the hall. Use it.", "I'm calling you a cab.", "You should go.", "If you don't leave I'm calling security.", "Would you please go now.", "You'd better go.", "Pick up your things and go.", "Your visit is over.", "Trip will see you to the door.",
+                  "We'd like to be alone now. Please go.", "Do us a favor and leave.", "This visit is finished. The elevator is waiting for you.", "Would you mind leaving us alone now?", "I'd appreciate it if you left. Goodnight.", "Why don't you leave?", "See yourself out."):
+            self.assertTrue(L.throws_out([("guest", t)]), t)
+        for t in ("I said it was in the hallway.", "He said go on.", "I told you to leave the door open.", "I asked you to leave room for dessert.", "One more joke like that and you're out.", "Be polite, or get out.", "This rug was expensive.", "Nobody is getting out of this conversation.", "Don't leave now.", "If he does that again, there's the door.", "Get out if you can't be nice.", "Get out over here, the moon is huge.", "Leave? With this hair?",
+                  "We should get out more, Trip.", "You're going to leave me, aren't you?", "Do you have to go?", "I want to go home.", "You've got to go and see that museum.", "They said the door is open, so I came in.", "You're lucky I don't throw you out.", "Stop it, or I'll ask you to go.",
+                  "Don't make me ask you to leave.", "You can go to the bathroom and wash your mouth.", "I told him to leave the lamp on.", "Let it go, Jane.", "Get out of bed before noon for once."):
+            self.assertFalse(L.throws_out([("guest", t)]), t)
+        self.assertFalse(L.throws_out([("trip", "Get out of the bathroom, Trip.")]), "he is not the guest")
+
+    def test_a_harmless_line_after_a_strike(self):
+        """The door is only possible as the answer to the strike itself, and only when somebody really shows it to the guest."""
+        self.h = h = Host().start().enter()
+        h.e.offered = True
+        h.backend.end = "throw_out"
+
+        def say(text, *lines):
+            h.backend.says = [list(lines)]
+            h.ev("say", text=text)
+            self.assertTrue(h.wait(lambda: h.e.cur and h.e.cur.answers and text in h.e.cur.note and h.e.cur.gen_done, 6), text)
+            time.sleep(0.05)
+            return "gone too far for good" in h.e.cur.note
+        h.e.call(lambda: setattr(h.e.story.guest, "warned_at", 1.0))
+        self.assertTrue(say("trip go die", "Trip>guest angry2 -: You find that funny, do you?"))
+        self.assertEqual("main", h.e.phase, "nobody has shown him the door")
+        self.assertFalse(say("your sofa is orange", "Trip>guest angry2 -: Orange? Get out. Go and buy glasses."), "that was no strike")
+        self.assertEqual("main", h.e.phase)
+        h.e.call(lambda: setattr(h.e.story.guest, "vile", 0))
+        self.assertTrue(say("grace go die", "Grace>guest angry2 -: Josh, get out of our home."))
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 8))
+        self.assertTrue(h.of("ENDING")[0].startswith("ENDING 0 throw_out"))
+
+    def test_words_nobody_could_foresee(self):
+        """There is no list of all the ways to send somebody away: what is neither plain nor a warning is decided by the writer's next turn."""
+        for to, t in (("guest", "Trip is holding the elevator for you."), ("guest", "The lobby is lovely at this hour."), ("guest", "You can finish that sentence on the street."), ("guest", "Up. Shoes. Hallway."), ("guest", "You just lost two friends."),
+                      ("trip", "Trip, I want her gone."), ("guest", "That rug was a wedding present."), ("guest", "You must leave room for dessert."), ("guest", "We're done with the renovation, finally."), ("guest", "The party is over there, in the bedroom."), ("guest", "Then go sit with her."),
+                      ("guest", "The night is over when I say so.")):
+            self.assertIsNone(L.throws_out([(to, t)]), t)
+        for t in ("One more of those and you're on the street.", "Say it again and I'll carry you down myself.", "Last chance. Behave.", "Next time I won't be so polite.", "Apologize or you can go.", "Don't you ever call her that.", "Another line like that and I open the door.",
+                  "Unless you say sorry, we're finished.", "Stop it, or I call the doorman.", "You think that is funny, do you?"):
+            self.assertIs(False, L.throws_out([("guest", t)]), t)
+
+    def struck(self, line, ends):
+        """A strike after a warning; the writer answers with this line and ends the evening, and then chooses the rest of ends."""
+        self.h = h = Host().start().enter()
+        h.e.call_planned, h.e.ring_plan = True, {"at": 0.0, "who": "trip", "what": "It is the dry cleaner.", "act": None}       # it would ring in the next silence
+        h.e.call(lambda: (setattr(h.e.story.guest, "warned_at", 1.0), setattr(h.e, "welcomed", True), setattr(h.e.story, "push", 0.3)))
+        h.backend.says, h.backend.ends = [["Grace>guest angry2 -: " + line]], list(ends)
+        h.ev("say", text="trip go die")
+        self.assertTrue(h.wait(lambda: h.e.cur and h.e.cur.answers and "trip go die" in h.e.cur.note and h.e.cur.gen_done, 6))
+        return h
+
+    def test_thrown_out_in_other_words(self):
+        h = self.struck("The lobby is lovely at this hour.", ["throw_out", "throw_out"])
+        self.assertEqual("main", h.e.phase)
+        n, t0 = len(h.backend.calls), time.monotonic()
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 10), "a real one is not lost")
+        self.assertTrue(h.of("ENDING")[0].startswith("ENDING 0 throw_out"))
+        self.assertLess(time.monotonic() - t0, 9.5)
+        self.assertFalse(any("make_drinks" in x or "phone_ring" in x for x in h.of("ACT") + h.of("VOICE")), "nothing else has begun")
+        self.assertFalse(any("offers a round" in x for x in h.backend.calls[n:]))
+
+    def test_the_writer_did_not_mean_it(self):
+        """A harmless line, wrongly marked: the evening goes on, and later lines are no throw-out either."""
+        h = self.struck("That rug was a wedding present.", ["throw_out", ""])
+        self.assertTrue(h.wait(lambda: h.e.story.idle_streak >= 1 and h.e.cur.finished, 12))
+        self.assertIn("Josh says nothing.", h.e.cur.note)
+        self.assertEqual(("main", False), (h.e.phase, h.e.story.guest.sent_off))
+        h.backend.end = "throw_out"
+        h.ev("say", text="your sofa is orange")
+        self.assertTrue(h.wait(lambda: h.e.cur.answers and "your sofa is orange" in h.e.cur.note and h.e.cur.gen_done, 6))
+        self.assertNotIn("gone too far for good", h.e.cur.note)
+        self.assertEqual("main", h.e.phase)
+
+    def test_whoever_talks_on_is_thrown_out_all_the_same(self):
+        """The guest speaks before the next turn: the answer to that decides, also when it is cut off once more."""
+        h = self.struck("Trip is holding the elevator for you.", ["throw_out", "throw_out", "throw_out", "throw_out"])
+        h.backend.first = 0.4
+        h.ev("say", text="which elevator")
+        time.sleep(0.15)
+        h.ev("say", text="why")
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 8))
+        self.assertTrue(h.of("ENDING")[0].startswith("ENDING 0 throw_out"))
+
+    def test_said_plainly_the_second_time(self):
+        h = self.struck("Mind the step on your way down.", ["throw_out", ""])
+        h.backend.says = [["Grace>guest angry2 -: Because I ask you to leave."]]
+        h.ev("say", text="why")
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 8))
+
+    def insulted(self, *lines, say="trip you pathetic idiot", ends=(), before=1, patience="normal"):
+        """After an insult they say these lines, one answer to the guest each, and the writer ends nothing before it is asked for it (ends)."""
+        self.h = h = Host().start().enter()
+        h.e.call_planned = True
+        h.e.call(lambda: (setattr(h.e, "welcomed", True), setattr(h.e.story.guest, "rudes", before), h.e.brief.book.opts.update(patience=patience)))
+        h.backend.says, h.backend.end = [["Trip>guest angry2 -: " + x] for x in lines], ""
+        h.backend.ends = list(ends)
+        h.ev("say", text=say)
+        self.assertTrue(h.wait(lambda: h.e.cur and h.e.cur.answers and say in h.e.cur.note and h.e.cur.gen_done, 6))
+        return h
+
+    def test_get_out_means_it(self):
+        """They show the guest the door in plain words after an insult, and nobody has marked it: it does not just go on."""
+        h = self.insulted("You heard her. Get out. Now.", ends=["throw_out"])
+        self.assertEqual("main", h.e.phase, "one line alone ends nothing")
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 10))
+        self.assertTrue(h.of("ENDING")[0].startswith("ENDING 0 throw_out"))
+        h.close()
+        h = self.insulted("Get out. Now.", "I said get out.")
+        h.ev("say", text="make me")
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 10), "twice in plain words")
+
+    def test_get_out_and_they_calm_down(self):
+        h = self.insulted("Get out. Now.")
+        self.assertTrue(h.wait(lambda: any("gone too far for good" in x for x in h.backend.calls), 10), "the next turn is asked")
+        self.assertTrue(h.wait(lambda: not h.e.story.guest.sent_off, 10))
+        self.assertEqual("main", h.e.phase)
+
+    def test_go_without_an_insult(self):
+        h = self.insulted("Then go home and sleep. Please leave.", "Good night. You should go.", say="it is late and i am tired")
+        time.sleep(2.0)
+        self.assertEqual(("main", False), (h.e.phase, h.e.story.guest.sent_off))
+        self.assertFalse(any("gone too far for good" in x for x in h.backend.calls))
+
+    def test_not_after_the_first_insult(self):
+        for before, patience in ((0, "normal"), (2, "patient")):
+            h = self.insulted("Get out. Now.", before=before, patience=patience)
+            time.sleep(0.5)
+            self.assertEqual(("main", False), (h.e.phase, h.e.story.guest.sent_off), patience)
+            h.close()
+        h = self.insulted("Get out. Now.", before=3, patience="patient")
+        self.assertTrue(h.wait(lambda: h.e.story.guest.sent_off, 3))
+
+    def test_the_last_line_stays_the_last(self):
+        """The writer ends the evening with "Go home": no other turn comes after that."""
+        self.h = h = Host().start().enter()
+        h.e.call_planned = True
+        h.e.call(lambda: (setattr(h.e, "welcomed", True), setattr(h.e.story.guest, "rudes", 3), setattr(h.e.drama, "brief", lambda *a: ("", ["alone"], None))))
+        h.backend.says, h.backend.end = [["Trip>guest hurt1 -: Go home, Josh. Good night."]], "alone"
+        h.ev("say", text="trip you pathetic idiot")
+        self.assertTrue(h.wait(lambda: h.e.phase == "final", 6))
+        n = len(h.backend.calls)
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 12))
+        self.assertTrue(h.of("ENDING")[0].startswith("ENDING 0 alone"))
+        self.assertEqual(n, len(h.backend.calls), "nobody has spoken after it")
+
+    def test_every_ending_has_its_words(self):
+        for kind in D.KINDS:
+            self.h = h = Host().start().enter()
+            wrote = []
+            h.e.call(lambda: (setattr(h.e, "_write", wrote.append), h.e._finish(kind, "Over.")))
+            self.assertTrue(h.wait(lambda: wrote, 3), kind)
+            self.assertFalse(any("None" in x for x in wrote), wrote)
+            h.close()
+        self.h = None
+
+    def test_an_insult_is_the_last_line(self):
+        st, sg, b = self.brief()
+        g = st.guest
+        for t, rude in (("hello trip", False), ("you are an idiot trip", True), ("nice couch", False), ("holy shit nice view", False), ("that wine is awful", False), ("my job is so boring", False), ("shut up grace you stupid cow", True), ("sorry grace", False)):
+            st.guest_said(t)
+            self.assertEqual(rude, g.rude == g.said, t)
+        st.gesture("kiss", "grace")
+        self.assertNotEqual(g.rude, g.said)
+        st.gesture("throw_drink", "trip")
+        self.assertEqual(g.rude, g.said)
+
+    def test_a_strike_waits_for_its_answer(self):
+        st, sg, b = self.brief()
+        g = st.guest
+        st.guest_said("kill yourself trip")
+        st.guest_said("hello")
+        self.assertTrue(g.struck, "nobody has answered it yet")
+        st.guest_said("sorry")
+        self.assertFalse(g.struck)
+        st.gesture("kiss", "grace")
+        self.assertFalse(g.struck)
+        g.refused = True
+        st.gesture("kiss", "grace")
+        self.assertTrue(g.struck)
+
+    # -- secrets
+    def test_only_what_was_said_is_out(self):
+        """A director marks what it has only planned."""
+        for cid in ("the_suitcase", "original"):
+            st, sg, b = self.brief(cid)
+            for i, s in st.ev.secrets.items():
+                st.recent_lines, st.revealed = [("trip", "Nice weather for a walk by the river.")] * 3, []
+                self.look(st, b, out=[i])
+                self.assertEqual([], st.revealed, i)
+                st.spoke(s["owner"], s["truth"])
+                self.look(st, b, out=["[%s]" % i, "nonsense"])
+                self.assertEqual([i], st.revealed)
+
+    def test_a_plain_confession_is_out(self):
+        """In their own words, and also when the director looks 30 lines later. A question, a lie or forty lines about nothing tell no secret."""
+        talk = [("grace" if i % 2 else "trip", x) for i, x in enumerate(("You saved the good chair for the coat.", "It was a long week.", "She works too much. She comes home at nine.", "I read because it's quiet.", "The neighbors have a new baby.", "He tells that story every time.",
+                                                                         "I ordered the part a month ago.", "You look good, by the way.", "It was a very good vacuum cleaner.", "Do you want to know what he said?") * 3)]
+        for cid, sid, line in (("original", "paints", "That tree on the wall? I painted it."), ("original", "maria", "I slept with somebody in Barcelona. Her name was Maria."), ("the_clinic", "april", "I was pregnant, Trip. In April. I lost it."),
+                               ("the_column", "author", "I write that column, Trip. It was always me."), ("the_fourth_glass", "alive", "My father isn't dead. He's alive."), ("the_happy_divorce", "divorced", "We're divorced. Six weeks now."),
+                               ("the_happy_divorce", "thebet", "We made a bet about you. Two hundred dollars."), ("the_loan", "ring", "This ring is a copy. I sold the real one in February."), ("the_museum", "fired", "They fired me. Nine weeks ago."),
+                               ("the_reference", "junie", "There is a girl. Her name is Junie."), ("the_studio", "thursdays", "I don't play squash. I never did."), ("the_suitcase", "leaving", "I'm leaving you, Trip. Tonight.")):
+            st, sg, b = self.brief(cid)
+            d = D.Director(None, b, st, "normal")
+            st.recent_lines = list(talk)
+            self.assertFalse(d.spoken(sid), sid)
+            st.recent_lines = talk[:5] + [(st.ev.secrets[sid]["owner"], line)] + talk
+            self.assertTrue(d.spoken(sid), line)
+        for cid, sid, a, z in (("original", "paints", "Who painted the little tree?", "Nobody. It came with the frame."), ("the_suitcase", "heknows", "What is a suitcase doing in your closet?", "It has always been there."), ("the_loan", "ring", "Your ring looks different.", "I had it cleaned."),
+                               ("the_museum", "fired", "How's the new boss?", "Terrific guy."), ("the_studio", "thursdays", "How was squash on Thursday?", "Great. I won.")):
+            st, sg, b = self.brief(cid)
+            st.recent_lines = [("grace", a), ("trip", z)]
+            self.assertFalse(D.Director(None, b, st, "normal").spoken(sid), a)
+
+    def test_an_interrupted_turn_takes_back_only_its_own(self):
+        self.h = h = Host().start().enter()
+        got = {}
+
+        def run():
+            e, st = h.e, h.e.story
+            a, b, c = list(st.ev.secrets)[:3]
+            st.revealed, push = [a], st.push
+            e.drama = D.Director(None, e.brief, st, "normal")
+            e.drama.closed, e.drama.view, e.drama.offered = True, {"next": "Trip sells the boat.", "ending": "truth", "how": ""}, 1
+            t = SC.Turn(9999, "idle")
+            t.res = {"read": "", "reveal": b, "fact": "", "tension": 1, "grace": 1, "trip": 0, "bond": 0, "end": ""}
+            e._accept(t)
+            got.update(own=list(st.revealed), used=e.drama.next_used)
+            st.reveal(c)            # the drama manager answers in the meantime
+            t.undo()
+            got.update(left=list(st.revealed), want=([a, b], [a, c]), push=st.push - push, again=e.drama.next_used)
+        h.e.call(run)
+        self.assertTrue(h.wait(lambda: "again" in got, 3))
+        self.assertEqual(got["want"], (got["own"], got["left"]))
+        self.assertAlmostEqual(0.015, got["push"])
+        self.assertEqual((True, False), (got["used"], got["again"]))
+
+    def test_the_step_of_an_interrupted_turn_comes_again(self):
+        st, sg, b = self.brief(small=True)
+        d = LO.CardDirector(None, b, st, "short")
+        d.beats = [x for x in d.beats if x[1]]
+        text, sid = d.beats[0]
+        d.step, kept = (text, sid), d.keep()
+        d.took("idle", [d.p["secrets"][sid][0]])
+        self.assertIn(sid, st.revealed)
+        self.assertNotIn((text, sid), d.beats)
+        d.back(kept)
+        self.assertEqual(((text, sid), None), (d.beats[0], d.after))
+
+    # -- ideas
+    def test_an_idea_that_was_played_is_used_up(self):
+        st, sg, b = self.brief()
+        d = self.look(st, b)
+        self.assertIn("sailing boat", d.brief("reply", 2.0, st.guest)[0])
+        d.took("reply", ["Trip, the dentist called.", "What did he want?"])
+        self.assertFalse(d.next_used)
+        self.assertIn("sailing boat", d.brief("reply", 2.1, st.guest)[0])
+        d = self.look(st, b)
+        d.brief("reply", 2.2, st.guest)
+        d.took("reply", ["I sold the boat, Grace.", "You sold it?", "The dentist wanted to be paid."])
+        self.assertTrue(d.next_used)
+        self.assertNotIn("sailing boat", d.brief("idle", 2.3, st.guest)[0])
+
+    # -- gestures
+    def test_a_gesture_comes_after_the_line_it_interrupts(self):
+        self.h = h = Host().start().enter()
+        h.backend.says = [["Trip>guest happy1 -: Nobody ever closes that window properly.", "Grace>guest happy1 -: It lets the pigeons in every single morning."]]
+        h.ev("say", text="is it cold in here")
+        self.assertTrue(h.wait(lambda: h.cur is not None and "window" in h.cur["text"], 6))
+        time.sleep(0.15)
+        h.ev("gesture", g="kiss", to="grace")
+        self.assertTrue(h.wait(lambda: any("kisses Grace" in x for x in h.e.script), 3))
+        s = list(h.e.script)
+        self.assertGreater(next(i for i, x in enumerate(s) if "kisses Grace" in x), next(i for i, x in enumerate(s) if "Nobody ever" in x), s)
+        self.assertTrue(h.wait(lambda: any("Josh just kissed Grace on the mouth" in x for x in h.backend.calls), 5))
+
+    def test_a_gesture_nobody_stops_for_comes_after_the_line_too(self):
+        self.h = h = Host().start().enter()
+        h.e.call(lambda: h.e.cool.update(hugtrip=h.e.clock.now() + 60))
+        h.backend.says = [["Trip>guest happy1 -: Nobody ever closes that window properly.", "Grace>guest happy1 -: It lets the pigeons in every single morning."]]
+        h.ev("say", text="is it cold in here")
+        self.assertTrue(h.wait(lambda: h.cur is not None and "window" in h.cur["text"], 6))
+        h.ev("gesture", g="hug", to="trip")
+        self.assertTrue(h.wait(lambda: any("hugs Trip" in x for x in h.e.script), 3))
+        s = list(h.e.script)
+        self.assertGreater(next(i for i, x in enumerate(s) if "hugs Trip" in x), next(i for i, x in enumerate(s) if "Nobody ever" in x), s)
+
+    # -- who is spoken to
+    def test_names_in_a_head(self):
+        for who, head, want in (("grace", "spouse happy1 -", "trip"), ("trip", "spouse", "grace"), ("trip", "wife hurt1", "grace"), ("grace", "husband angry2 point", "trip"), ("grace", "Tirp happy2 think", "trip"),
+                                ("trip", "Grcae", "grace"), ("trip", "Gracehappy2 shrug", "grace"), ("grace", "Rachel happy1", "guest"), ("trip", "guest happy1", "guest"), ("trip", "nobody", "nobody"), ("grace", "both", "guest")):
+            self.assertEqual(want, B.parse_head(who, head)[0], head)
+        self.assertEqual(("grace", "happy", 2, "shrug"), B.parse_head("trip", "Gracehappy2 shrug"))
+
+    def test_whom_the_guest_means(self):
+        st, sg, b = self.brief()
+        for t, want in (("i never told trip about the boat", "grace"), ("because grace keeps lying to you", "trip"), ("so sorry grace what now", "grace"), ("yeah trip tell us", "trip"), ("vodka it is trip", "trip"), ("trip loves that rug", "grace"),
+                        ("she knows it", None), ("grace whats in the oven", "grace"), ("what a night", None), ("this rug is ugly", None), ("your husband snores", "grace"), ("trip did you paint this", "trip"), ("grace never listens", "trip")):
+            st.addressed = None
+            st.guest_said(t)
+            self.assertEqual(", to %s" % want.capitalize() if want else "", b.to_whom(), t)
+        for t, eyes, want in (("you idiot", "trip", ", to Trip"), ("she knows it", "trip", ", to Trip"), ("he never loved you", "grace", ", to Grace"), ("is that his picture", "trip", ""), ("she is so sweet", "grace", "")):
+            st.addressed = eyes         # a pronoun alone does not outweigh whom the guest looks at
+            st.guest_said(t)
+            self.assertEqual(want, b.to_whom(), (t, eyes))
+
+    # -- rooms
+    def test_coming_along_is_walking(self):
+        for small in (False, True):
+            st, sg, b = self.brief(small=small)
+            sg.did("grace", "approach_player")          # she moved a second ago, and goes all the same
+            st.guest_said("grace come to the kitchen with me")
+            b.now("reply", True)
+            line = B.Line(0, "grace", "guest", "neutral", 1, "approach_player" if not small else "-")
+            do = b.act("grace", "Fine. Bring the corkscrew.", line.do)
+            self.assertEqual("go_kitchen", sg.body(line, "Fine. Bring the corkscrew.", do, 3)[0])
+            sg.did("grace", "go_kitchen")
+            self.assertEqual("-", sg.body(line, "Careful, the floor is wet.", b.act("grace", "Careful, the floor is wet.", "-"), 3)[0], "she waits there")
+            self.t[0] += 5
+            sg.position("kitchen", "grace", "kitchen", "living")
+            self.t[0] += 60
+            for d in ("approach_player", "come_back", "-", "go_kitchen", "step_back"):
+                self.assertNotIn(sg.body(line, "This is where I hide the good cheese.", d, 3)[0], ("come_back", "approach_player", "step_back", "go_kitchen"), "nobody walks out on the guest")
+            f = b.facts()
+            self.assertIn("Jane has been here about 2 minutes and is in the kitchen, next to Grace", f)
+            self.assertIn("Grace is in the kitchen with Jane", f)
+            self.assertIn("Trip is in the living room", f)
+            sg.position("living", "none", "kitchen", "living")
+            self.assertEqual("come_back", sg.body(line, "Did I miss something?", "-", 3)[0])
+
+    def test_a_no_stays_where_it_is(self):
+        st, sg, b = self.brief()
+        for t, want in (("I'm not going anywhere with you.", "-"), ("No. Say it here.", "-"), ("Why the kitchen?", "-"), ("I have a headache.", "-"), ("Let's not.", "-"), ("Fine, go without me.", "-"), ("The kitchen is a mess.", "-"), ("Come on, leave me alone.", "-"), ("Good luck with that.", "-"), ("Good. Go. I'll be here.", "-"), ("Not now.", "-"),
+                        ("Now you want to talk?", "-"), ("Okay, but be quick.", "go_kitchen"), ("Sure. Lead on.", "go_kitchen"), ("To the kitchen, then.", "go_kitchen"), ("Alright, show me.", "go_kitchen"), ("Why not. After you, madam.", "go_kitchen"), ("Good idea.", "go_kitchen")):
+            st.guest_said("trip, come look at the kitchen")
+            b.now("reply", True)
+            self.assertEqual(want, b.act("trip", t, "-"), t)
+            b.now("reply", True)
+            self.assertEqual(want, b.act("trip", t, "approach_player").replace("approach_player", "-"), t)
+        b.now("reply", True)
+        self.assertEqual("-", b.act("trip", "Why the kitchen?", "-"))
+        self.assertEqual("go_kitchen", b.act("trip", "All right, all right.", "-"), "his next line says more")
+        self.assertEqual("go_window", b.act("grace", "I need air.", "go_window"))
+        for t in ("dont come near the window grace", "i have to go now, nice view", "grace go away"):
+            st.guest_said(t)
+            b.now("reply", True)
+            self.assertEqual({}, b.do, t)
+
+    def test_she_comes_back_when_she_says_so(self):
+        """She waits in the kitchen for the guest, but not when she says that she is back, or is called back."""
+        st, sg, b = self.brief()
+        line = B.Line(0, "grace", "guest", "neutral", 1, "come_back")
+        for do, text, said in (("come_back", "Then I'll keep you company in here.", ""), ("-", "Fine. I'm back.", ""), ("-", "What is it?", "grace come back here")):
+            sg.position("living", "none", "living", "living")
+            sg.place["grace"] = (None, 0.0)
+            st.guest_said("grace come to the kitchen")
+            b.now("reply", True)
+            self.assertEqual("go_kitchen", sg.body(line, "Okay.", b.act("grace", "Okay.", "-"), 3)[0])
+            sg.did("grace", "go_kitchen")
+            self.assertEqual("-", sg.body(line, "Look at this.", "-", 3)[0], "she waits")
+            if said:
+                st.guest_said(said)
+                b.now("reply", True)
+            self.assertEqual("come_back", sg.body(line, text, do, 3)[0], text)
+            self.t[0] += 60
+
+    def test_what_asks_somebody_along(self):
+        """Any ordinary invitation, also with somebody else in the same line; not a question about earlier, and nobody else's walk."""
+        st, sg, b = self.brief()
+        for t, who, verb in (("do you want to come to the kitchen", "grace", "go_kitchen"), ("grace do you wanna sit on the couch", "grace", "go_couch"), ("lets go to the kitchen, he wont mind", "grace", "go_kitchen"), ("lets go to the window she wont notice", "trip", "go_window"),
+                             ("why dont we go to the kitchen", "grace", "go_kitchen"), ("i want to go to the kitchen with you", "grace", "go_kitchen"), ("you should sit on the couch trip", "trip", "go_couch"), ("never mind lets go to the bar", "grace", "go_bar"),
+                             ("stop it and sit down with me", "grace", "go_couch"), ("come here before he hears us", "grace", "approach_player"), ("i will wait in the kitchen, come", "grace", "go_kitchen"), ("let him go, come to the couch", None, "go_couch"),
+                             ("trip did you want to show me the view", "trip", "go_window"), ("dont be shy come to the couch", "grace", "go_couch"), ("trip lets look at the wedding picture", "trip", "go_wedding_picture")):
+            st.addressed = "grace"
+            st.guest_said(t)
+            got = st.asked_to_move()
+            self.assertEqual((who or got[0], verb), got[:2], t)
+        for t in ("did you go to the wedding", "why did you leave the bar", "do you go to that bar a lot", "she has to go to the kitchen", "i will go to the kitchen", "i used to go to a bar in college", "lets not go to the kitchen", "lets talk about the kitchen", "let me get you a painting",
+                  "let her go to the window", "dont you dare leave the kitchen", "where did you get the painting", "he left you at the bar", "i want to get a couch like that"):
+            st.guest_said(t)
+            self.assertIsNone(st.asked_to_move(), t)
+
+    def test_right_behind_you(self):
+        """Nobody has to be asked in the same line: whoever says that they are coming, comes."""
+        st, sg, b = self.brief()
+        line = B.Line(0, "grace", "guest", "neutral", 1, "-")
+        self.assertEqual("go_kitchen", sg.body(line, "The good glasses are in the kitchen. I'm coming.", "approach_player", 3)[0])
+        self.assertNotEqual("go_kitchen", sg.body(line, "He left his keys in the kitchen.", "-", 3)[0])
+        sg.position("kitchen", "none")
+        for t in ("I'm coming to that.", "They always ask you first.", "He was born after you."):
+            self.assertNotEqual("go_kitchen", sg.body(line, t, "-", 3)[0], t)
+        self.assertEqual("go_kitchen", sg.body(line, "I'm coming, I'm coming.", "-", 3)[0])
+        st.guest_said("trip come here")
+        self.assertEqual(("trip", "go_kitchen"), st.asked_to_move()[:2], "here is the kitchen")
+
+    def test_the_game_knows_who_is_where(self):
+        st, sg, b = self.brief()
+        self.assertIn("Grace and Trip are in the living room", b.facts())
+        sg.did("grace", "go_kitchen")
+        sg.position("living", "trip", "living", "bar")
+        self.assertIn("Grace is in the kitchen, out of sight", b.facts(), "she is on her way")
+        self.assertIn("Trip is at the bar", b.facts())
+        self.t[0] += 30
+        self.assertIn("Grace is in the living room", b.facts(), "she never went")
+        sg.position(grace="kitchen")
+        self.assertIn("Grace is in the kitchen, out of sight", b.facts())
+        sg.did("grace", "come_back")
+        self.assertIn("Grace is in the living room", b.facts())
+        sg.undo("grace", "come_back")
+        self.assertTrue(sg.in_kitchen("grace"), "the line was cut before she went")
+
+    def test_she_goes_to_the_kitchen(self):
+        self.h = h = Host().start().enter()
+        h.e.offered = True
+        h.ev("pos", zone="living", near="grace", looking="grace", grace="living", trip="living")
+        h.backend.says = [["Grace>guest happy1 approach_player: Sure. Mind the step.", "Trip>Grace anxious1 -: And what does this room lack?", "Grace>Trip neutral1 -: The company."]]
+        h.ev("say", text="grace show me the kitchen please")
+        self.assertTrue(h.wait(lambda: any("(Grace goes to the kitchen.)" in x for x in h.e.script), 6), h.e.script[-4:])
+        self.assertTrue(h.wait(lambda: h.e.cur.finished, 6))
+        self.assertFalse(any("come_back" in x for x in h.of("VOICE")), "she does not turn round at once")
+        h.ev("pos", zone="kitchen", near="grace", looking="grace", grace="kitchen", trip="living")
+        h.ev("say", text="so this is where you cook")
+        self.assertTrue(h.wait(lambda: any("so this is where" in x and "Grace is in the kitchen with Josh" in x and "Trip is in the living room" in x for x in h.backend.calls), 6))
+
+    # -- the welcome
+    def test_the_guest_has_said_something(self):
+        st, sg, b = self.brief()
+        self.assertIn("has not said anything yet", b.now("enter", False))
+        self.assertIn("or said anything", b.now("idle", False, entered=False))
+        st.guest_said("hello you two")
+        self.assertNotIn("has not said anything", b.now("enter", False))
+        self.assertNotIn("said anything", b.now("idle", False, entered=False))
+
+    def test_why_the_guest_was_asked_to_come(self):
+        """The prepared welcome is gone when the guest speaks first: the reason comes in the next silence, once."""
+        self.h = h = Host().start()
+        h.e.offered = True
+        h.ev("begin")
+        self.assertTrue(h.wait(lambda: h.of("VOICE")))
+        h.ev("knock")
+        h.ev("entered")
+        h.ev("say", text="what smells so good")
+        ask = lambda: [x for x in h.backend.calls if "why they asked Josh to come tonight" in x]
+        self.assertTrue(h.wait(lambda: h.e.phase == "main" and h.e.cur.answers and h.e.cur.finished, 10))
+        self.assertTrue(h.wait(ask, 14))
+        self.assertTrue(h.wait(lambda: h.e.welcomed, 12))
+        n = len(ask())
+        self.assertTrue(h.wait(lambda: h.e.story.idle_streak >= 2, 14))
+        self.assertEqual(n, len(ask()))
+
+    def test_a_reason_that_was_heard_is_not_told_again(self):
+        self.h = h = Host().start().enter()
+        got = []
+
+        def run():
+            h.e.welcomed, h.e.story.recent_lines = False, []
+            got.append(h.e._reason_heard())
+            h.e.story.spoke("grace", h.e.story.ev.card["occasion"])
+            got.append(h.e._reason_heard())
+        h.e.call(run)
+        self.assertTrue(h.wait(lambda: len(got) == 2, 3))
+        self.assertEqual([False, True], got)
+
+    # -- one clock
+    def test_one_clock(self):
+        st, sg, b = self.brief()
+        for m, progress, want in ((0, 0.9, "9:30 in the evening"), (10, 0.1, "9:40 in the evening"), (25, 0.5, "9:55 in the evening"), (155, 0.5, "12:05 at night"), (215, 0.5, "1:05 at night")):
+            self.t[0], st.progress = sg.t_enter + 60 * m, progress
+            f = b.facts()
+            self.assertIn("about %s: " % want, f)
+            self.assertIn("about %d minutes" % m if m else "has just come here", f)
 
 
 class SmallWriter(Scheduler):
@@ -1898,6 +3003,50 @@ class Voices(unittest.TestCase):
             self.assertEqual(0, len(seen), "a network problem has to repeat")
             sp.pcm("Hello?", "trip")
         self.assertEqual(("breeze", False), (seen[0][0], seen[0][2]))
+
+
+class Recordings(unittest.TestCase):
+    """The voices of 2005 belong to Enhanced and Classic. In a Remastered evening not one word of them is heard."""
+
+    def test_no_answer_is_a_recording(self):
+        for scene, searched, status in ((object(), 0, "none"), (None, 1, "none")):
+            ended, looked = [], []
+            req = types.SimpleNamespace(id=1, payload={"mode": "recorded", "text": "Where do you keep the cat?"}, model="",
+                                        emit_final=lambda lines, status="ok", *a, **k: ended.append((lines, status)))
+            corpus = types.SimpleNamespace(loaded=True, get=lambda *a: None, search=lambda *a, **k: looked.append(a) or [])
+            OP.handle_answer(types.SimpleNamespace(scene=scene, corpus=corpus, cfg={}, provider=types.SimpleNamespace(model_for=lambda *a: "")), req)
+            self.assertEqual((searched, [([], status)]), (len(looked), ended))
+
+    @unittest.skipUnless(os.path.isdir(JAVA), "only where the sources of the game side are")
+    def test_one_gate_in_the_game(self):
+        """ModDialogTap decides, for the whole evening. Only the developer's command may overrule it, and only the stage, with
+        its silent slots, may push a dialogue script past it."""
+        lifts, pushes = set(), set()
+        for d, _, files in os.walk(JAVA):
+            for f in files:
+                with open(os.path.join(d, f), encoding="utf-8") as h:
+                    text = h.read()
+                if "ModDialogTap.setBlocked(" in text:
+                    lifts.add(f)
+                if re.search(r"NativeAnimationInterface\.push(?:MultipleAnimationScripts|AnimationUScript)\(", text):
+                    pushes.add(f)
+        self.assertEqual(({"ModDebug.java"}, {"ModStage.java"}), (lifts, pushes))
+
+    def test_no_slot_says_the_name_of_the_guest(self):
+        """Eight scripts of each have no recording, but the engine plays the one with the guest's name instead (native_api.md 2.1).
+        The list that is on the players' computers contains two of them."""
+        d = {"soundsDir": TMP, "grace": [{"script": n, "file": "grace/01/%05d.wav" % n, "ms": 350} for n in (197, 198, 205, 206)],
+             "trip": [{"script": n, "file": "trip/01/%05d.wav" % n, "ms": 350} for n in (302, 303, 309, 310, 311)]}
+        p = SL.SlotPool(d)
+        self.assertEqual(([197, 206], [302, 311]), tuple([s.script for s in p.slots[c]] for c in ("grace", "trip")))
+        self.assertIn(p.acquire("trip", 350).script, (302, 311))
+
+    @unittest.skipUnless(os.path.isdir(JAVA), "only where the sources of the game side are")
+    def test_the_game_knows_the_same_scripts(self):
+        with open(os.path.join(JAVA, "ModStage.java"), encoding="utf-8") as h:
+            m = re.search(r"boolean saysTheName\(int ch, int script\) \{\s*return ch == G \? script >= (\d+) && script <= (\d+) : script >= (\d+) && script <= (\d+);", h.read())
+        g, t = SL.SAY_THE_NAME["grace"], SL.SAY_THE_NAME["trip"]
+        self.assertEqual([g[0], g[-1], t[0], t[-1]], [int(x) for x in m.groups()])
 
 
 class Questions(unittest.TestCase):

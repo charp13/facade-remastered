@@ -125,8 +125,9 @@ public final class ModAi {
   }
 
   public static int deadline(String role) {
-    if ("nlu".equals(role)) return clamp(ModSettings.getInt(ModSettings.AI_DEADLINE_NLU, 1500), 300, 10000);
-    if ("answer".equals(role)) return clamp(ModSettings.getInt(ModSettings.AI_DEADLINE_ANSWER, 6000), 1000, 30000);
+    boolean here = "ollama".equals(provider()); // a model on this PC: after 1500 ms one line in four was still not read (notes/llm_sidecar.md)
+    if ("nlu".equals(role)) return clamp(ModSettings.getInt(ModSettings.AI_DEADLINE_NLU, here ? 2500 : 1500), 300, 10000);
+    if ("answer".equals(role)) return clamp(ModSettings.getInt(ModSettings.AI_DEADLINE_ANSWER, here ? 8000 : 6000), 1000, 30000);
     return clamp(ModSettings.getInt(ModSettings.AI_DEADLINE_DIRECTOR, 20000), 2000, 120000);
   }
 
@@ -279,6 +280,7 @@ public final class ModAi {
     started = true;
     try {
       reloadSettings();
+      ModScene.prepare(); // a Remastered evening waits for the helper from here on
       if (enabled) {
         LOOP.post(new Runnable() {
           public void run() {
@@ -380,14 +382,15 @@ public final class ModAi {
     } else if (type.equals("EXIT")) {
       helperState = b.isClosing() ? "off" : "exited" + (b.exitCode() == Integer.MIN_VALUE ? "" : " (code " + b.exitCode() + ")");
       bridge = null;
-      if (!b.isClosing()) ModLog.warn("ai", "AI helper exited; use 'Restart AI helper' on the AI page");
       shutdownFeatures("helper exited");
-      if (!b.isClosing() && ModScene.remaster() && restarts >= 3) {
-        ModScene.helperGone();
+      if (b.isClosing()) return;
+      ModScene.helperGone();
+      if (restarts >= 3) {
+        ModLog.warn("ai", "AI helper exited; use 'Restart AI helper' on the AI page");
         ModScene.helperLost("it stopped several times");
-      } else if (!b.isClosing() && ModScene.remaster()) {
+      } else {
         restarts++;
-        ModScene.helperGone();
+        ModLog.warn("ai", "AI helper exited; starting it again");
         LOOP.later(1500, new Runnable() {
           public void run() {
             startHelper();
@@ -439,6 +442,7 @@ public final class ModAi {
           return;
         }
         ModLog.info("ai", "Restarting the AI helper");
+        ModScene.helperGone(); // what it had queued is never spoken: the new one does not know these lines
         shutdownFeatures("helper restart");
         stopHelper(true);
       }
@@ -797,6 +801,7 @@ public final class ModAi {
     String answerResult = "";
     int testChar = -1;
     long watchdogAt;
+    int waited; // for the end of a line of the game, 200 ms each
     boolean finalized;
 
     Utterance(int seq, long arrived, String text, String mode, boolean injected) {
@@ -895,6 +900,7 @@ public final class ModAi {
       u.used = "template";
       u.fallback = c.note;
       finish(u);
+      if (understanding == 2) read(false, "error");
       return;
     }
     if (u.dry && (!enabled || !helperReady())) {
@@ -965,6 +971,7 @@ public final class ModAi {
     u.modelName = r == null ? "" : r.endModel();
     u.nluMs = r == null ? -1 : r.elapsedMs();
     if (r != null) recordNlu(ok, u.nluMs);
+    if ("assist".equals(u.mode)) read(ok, u.nluReason);
     boolean answersOn = answers != 0;
     u.preview = ModAiRules.arbitrate(u.template, ok ? u.model() : null, ok, u.nluReason, u.offscript, answersOn);
     if (u.dry) {
@@ -975,7 +982,7 @@ public final class ModAi {
     }
     u.resolved = true;
     ModAiRules.Decision d = "assist".equals(u.mode) ? u.preview : ModAiRules.shadow(u.template, answersOn);
-    if (d.answer && u.held) {
+    if (d.answer && u.held && (ok || !told)) { // a model that does not even read in time would only keep them waiting longer
       u.used = "answer";
       startAnswer(u);
       publish();
@@ -992,6 +999,23 @@ public final class ModAi {
     }
     release(u);
     finish(u);
+  }
+
+  private static int alone;     // typed lines in a row that the game had to understand by itself
+  private static boolean told;
+
+  /** Loop (Enhanced): the model has read a typed line, or not. After three in a row the player is told; once, until it works again. */
+  private static void read(boolean ok, String why) {
+    if (ok) {
+      alone = 0;
+      told = false;
+      return;
+    }
+    if (why.equals("refusal") || ++alone < 3 || told) return;
+    told = true;
+    boolean slow = why.equals("timeout") || why.equals("deadline");
+    ModLog.warn("ai", alone + " lines without the model (" + why + ", helper " + helperState + "); the player is told");
+    ModSubtitles.notice((slow ? "The model is too slow tonight" : "The AI does not answer") + ". Until it does, Grace and Trip understand you as they did in 2005.", 10000);
   }
 
   /** Commits the decision's DAs (template objects when the template won, new DAWMEs for model DAs). */
@@ -1056,6 +1080,7 @@ public final class ModAi {
       if (b != null) b.cancel(u.answerId);
       if (u.playing || u.playSent) {
         stopMouth();
+        if (u.playing) ModSubtitles.clear();
         u.answerResult = "interrupted (" + why + ")";
       } else {
         u.answerResult = "not played (" + why + ")";
@@ -1325,6 +1350,7 @@ public final class ModAi {
       r.extendDeadline(dur + 5000);
       u.watchdogAt = System.currentTimeMillis() + dur + 8000;
       if (u.levels != null && u.levels.length > 0) startMouth(u.answerChar, u.levels, u.frameMs);
+      ModSubtitles.line(u.answerChar, u.answerText, (int) dur + 700); // "subtitles only" has no other way to be understood
       eventLog(u);
       publish();
     } else if (type.equals("DONE")) {
@@ -1355,6 +1381,19 @@ public final class ModAi {
     }
     if (!ModSnapshot.latest().isLive()) {
       answerFallback(u, "scene not live");
+      return;
+    }
+    if (facade.primact.ModPushDialog.speaking(u.answerChar)) { // never over a line of the game: it would wait for ever for its end
+      if (u.waited++ < 40) {
+        u.watchdogAt = System.currentTimeMillis() + 3000;
+        LOOP.later(200, new Runnable() {
+          public void run() {
+            playRecorded(u);
+          }
+        });
+      } else {
+        answerFallback(u, "still speaking");
+      }
       return;
     }
     u.played = true;

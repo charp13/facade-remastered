@@ -33,6 +33,7 @@ FILLERS = {
 LEAD = 2.4      # the cloud writer starts on the next silent turn this long before it is due
 ALONE = 60       # turns in a row without a sign of life (about 20 minutes): then services that cost money are left alone
 SIGNS = {"begin", "knock", "entered", "typing", "say", "gesture", "posture", "object"}      # what only the guest can do
+NO_HOST = ("distress", "insult", "slur", "kys", "melon", "kickme")      # after such a line nobody goes for drinks, even when there is one in it
 GESTURE = {"hug": "hugs %s", "comfort": "puts a hand on %s to comfort them", "kiss": "kisses %s", "throw_drink": "throws a drink at %s"}
 WHOM = {"grace": "Grace", "trip": "Trip"}
 
@@ -112,6 +113,9 @@ class Turn:
         self.res = None
         self.gen_done = self.committed = self.finished = self.dead = False
         self.answers = False        # the guest said or did something
+        self.welcome = kind == "enter"      # says why the guest was asked to come
+        self.other = False          # something else had to happen in it than the idea of the drama manager
+        self.rude = False           # the last thing the guest did before it was an insult, and not the first one
         self.end = None             # ending kind this turn performs
         self.ends = []              # endings the strong writer may choose
         self.pend, self.pend_line, self.line_sent = "", None, False
@@ -247,6 +251,7 @@ class SceneEngine:
         self.on_call = False        # the guest is talking to them
         self.call_timer = None
         self.pour_tries = 0         # the game could not start the drinks: try once more
+        self.took_back = False      # the guest has just given up a wish for a drink
         self.offered = False        # Trip has offered a round by himself
         self.pouring = None         # the turn in which he does
         self.resume = None
@@ -266,8 +271,10 @@ class SceneEngine:
         self.cues_seen = False
         self.booted = self.begun = self.ready_sent = False
         self.knocked = self.entered = self.left = False
-        self.typing = False
+        self.typing = False         # the guest is typing: nothing new is begun
         self.typing_timer = None
+        self.held = False           # the game keeps the lines it has back (HOLD), for a few seconds at most
+        self.held_timer, self.held_at = None, 0.0
         self.thinking = False
         self.next_at = 0.0
         self.t_enter = None
@@ -293,6 +300,8 @@ class SceneEngine:
         self.doorway = False
         self.follows, self.last_len = False, 0      # the guest's line goes on from the one just before
         self.asked = False          # the last turn put a question to the guest
+        self.welcomed = False       # they have said why the guest was asked to come tonight
+        self.meanwhile = []         # what the guest did during a line that goes on: it belongs behind that line
         self.turn_ids = getattr(self, "turn_ids", None) or itertools.count(1)
         self.opts = {}
         self.t_begin = None
@@ -691,7 +700,7 @@ class SceneEngine:
         st.name, st.gender = self.opts.get("player", ""), self.opts.get("gender", "")
         if self.resume:
             resumemod.apply(self, self.resume)
-            self.phase, self.begun, self.knocked = "main", True, True
+            self.phase, self.begun, self.knocked, self.welcomed = "main", True, True, True
             self.choices.begin()
             self.cur = Turn(next(self.turn_ids), "idle")
             self.cur.finished = self.cur.dead = self.cur.committed = True
@@ -806,53 +815,64 @@ class SceneEngine:
         on = bool(p.get("on"))
         self.stop_timer(self.typing_timer)
         if on:
-            if not self.typing:
+            if not self.held and self._lets_type():
+                self.held, self.held_at = True, self.clock.now()
                 self.send("HOLD 0 1")
-                pre = getattr(self.brain.backend, "prefetch", None) if self.brain else None
-                if pre:                         # a cloud model: have a fresh connection open when the line arrives
-                    pre()
+                self.held_timer = self.later(self.cfg()["lineHoldMs"] / 1000.0, self._release)
             self.typing = True
-            pre = getattr(self.brain.backend, "prefetch", None)
-            if pre:
+            pre = getattr(self.brain.backend, "prefetch", None) if self.brain else None
+            if pre:                         # a cloud model: have a fresh connection open when the line arrives
                 pre()
             self.typing_timer = self.later(self.cfg()["typingHoldMs"] / 1000.0, self._typing_over)
         elif self.typing:
             # the game reports "off" just before the line itself arrives
             self.typing_timer = self.later(1.2, self._typing_over)
 
-    def _typing_over(self):
-        self.stop_timer(self.typing_timer)
-        if self.typing:
-            self.typing = False
+    def _lets_type(self):
+        """Do finished lines wait for what the guest is typing? Not while they throw the guest out, and not when it is too late for an answer:
+        then they talk over it."""
+        return not (self.phase == "final" and (self.left or self.story.ending == "throw_out" or self.final_replies >= 2))
+
+    def _release(self):
+        """The game goes on with the lines it has, whether or not the guest is still typing."""
+        self.stop_timer(self.held_timer)
+        if self.held:
+            self.held = False
             self.send("HOLD 0 0")
+            if self.queue and self.queue[0].state == "sent":
+                log.info("scene: a line that was ready has waited up to %.1f s for the guest's typing", self.clock.now() - self.held_at)
             self.head_since = self.clock.now()
+
+    def _typed(self):
+        """The guest's line has arrived, or none will: whatever becomes of it, nobody waits for it any more."""
+        self.stop_timer(self.typing_timer)
+        self.typing = False
+        self._release()
+
+    def _typing_over(self):
+        if self.typing:
             self.next_at = max(self.next_at, self.clock.now() + 0.6)
+        self._typed()
 
     def _ev_say(self, p):
         text = clean_text(p.get("text", ""), 400)
         if not text or self.left:
+            self._typed()
             return
         now = self.clock.now()
         if self.choices.answer(text):       # not a line of the play
-            self.stop_timer(self.typing_timer)
-            if self.typing:
-                self.typing = False
-                self.send("HOLD 0 0")
-                self.head_since = now
+            self._typed()
             return
         if self.on_call and self.phase == "main":
-            self.typing = False
-            self.send("HOLD 0 0")
+            self._typed()
             self._said_on_phone(text)
             return
         if self.phase == "final" and self.final_replies >= 2:       # too late: the last lines run
             self._write_line(self._name().upper(), text)
+            self._typed()
             return
-        self.stop_timer(self.typing_timer)
-        held, self.typing = self.typing, False
         self._interrupt()
-        if held:
-            self.send("HOLD 0 0")
+        self._typed()               # after the cut, so that no old line starts in between
         # the game cuts a typed line at about 36 characters, so a thought often comes in two: join them when nobody spoke in between
         me = self._name().upper() + "\n"
         joined = bool(self.script and self.script[-1].startswith(me) and now - self.last_say < 9.0)
@@ -866,11 +886,18 @@ class SceneEngine:
         self.guest_words = (self.guest_words + " " + text)[-500:]
         self.story.addressed = self.pos["looking"] if self.pos["looking"] in WHOM else None
         self.story.guest_said(text)
-        if self.story.guest.kind == "drink":
-            self.stage.asked_drink = self.stage.drink_talk = now
-            self.stage.asks += 1
         if joined:                  # judged by the whole sentence
             self.story.guest.text = self.script[-1].split("\n", 1)[1]
+        self.took_back = self.took_back and joined          # "never mind": the first half of the sentence does not count any more
+        whole = text if self.took_back else self.story.guest.text
+        if self.story.guest.kind not in NO_HOST and (self.story.guest.kind == "drink" or self.stage.wants_drink(whole)) and not self.stage.withdraws(text):
+            self.stage.asked(again=joined and self.stage.wishing())
+        elif self.stage.withdraws(text):
+            log.info("scene: the guest does not want a drink any more")
+            self.stage.withdrawn()
+            self.took_back = self.offered = True
+        else:
+            self.stage.said(whole if self.story.guest.kind not in NO_HOST else "")
         self.story.idle_streak = 0
         self.retry_at = 0.0
         if self.phase == "door" and not self.knocked:       # talking through the closed door counts as a knock
@@ -906,7 +933,15 @@ class SceneEngine:
             return
         st, now = self.story, self.clock.now()
         what = GESTURE[g] % WHOM[to]
-        self._write("(%s %s.)" % (self._name(), what))
+        block = "(%s %s.)" % (self._name(), what)
+        key = g + to
+        ignored = now < self.cool.get(key, 0) or self.phase not in ("greet", "main", "final") or not self.entered or self.final_replies >= 2
+        if not ignored:
+            self._interrupt()           # first: what was cut off was said before
+        if any(u.state == "playing" for u in self.queue):
+            self.meanwhile.append(block)
+        else:
+            self._write(block)
         if g in ("hug", "comfort"):
             if to == "grace":
                 st.grace = min(5, st.grace + 0.6)
@@ -917,14 +952,12 @@ class SceneEngine:
             st.guest.side[to] += 0.5
         st.gesture(g, to)
         st.remember(what)
-        key = g + to
-        if now < self.cool.get(key, 0) or self.phase not in ("greet", "main", "final") or not self.entered or self.final_replies >= 2:
+        if ignored:
             return
         self.cool[key] = now + (3 if g in ("kiss", "throw_drink") else 10)
         if self.phase == "greet":
             self.phase = "main"
-        self._interrupt()
-        end = "throw_out" if self.brief.must_out() else None
+        end = "throw_out" if self.brief.must_out() else st.ending if self.phase == "final" else None       # an evening that is ending goes on ending
         if end:
             st.ending, self.phase = end, "final"
             self.final_replies += 1
@@ -969,52 +1002,79 @@ class SceneEngine:
             self._rethink()
 
     def _ev_drinks(self, p):
-        """The game could not start the drinks (somebody held his arm, the door was in the way): once more, a little later."""
+        """What became of the drinks. The game could not make them (somebody held his arm, the door was in the way): once more, a little later.
+        When it does not work at all, he leaves the bar and both of them know that there is nothing to drink."""
+        sg = self.stage
         if p.get("ok"):
-            self.stage.round_at = None
+            sg.fill()
+            self.pour_tries = 0
             if p.get("bar"):
+                sg.on_bar = True
                 self._write("(Trip puts %s's new glass on the bar.)" % self._name())
                 self.moment = "Trip has put the new glass on the bar, because %s did not take it. He says in a few words where it stands." % self._name()
                 self._rethink()
                 return
-            self._write("(Trip fills %s's glass again.)" % self._name())
+            if not sg.told:
+                self._write(("(Trip fills %s's glass again.)" if sg.had and sg.glass["guest"] else "(Trip gives %s a drink.)") % self._name())
+            sg.told = True
+            self._rethink()
             return
         log.info("scene: no drinks: %s", clean_text(str(p.get("why", "")), 80))
-        self.stage.undo("trip", "make_drinks")
-        self.stage.round_at = None
-        if self.pour_tries < 3 and self.phase == "main":
+        sg.undo("trip", "make_drinks")
+        if self.phase != "main":
+            return
+        if self.pour_tries < 3:
             self.pour_tries += 1
-            self.later(4.0, lambda: self.phase == "main" and self._pour(quiet=True))
+            self.later(4.0, self._pour_again)
+        else:
+            self._no_drink()
+
+    def _pour_again(self):
+        if self.phase == "main" and not self._pour(quiet=True) and not self.stage.is_mixing():
+            self._no_drink()
+
+    def _no_drink(self):
+        sg, self.pour_tries = self.stage, 0
+        sg.refused()                # no fourth walk to the bar for this wish
+        self.send("ACT %d 1 come_back" % next(self.acts))
+        sg.did("trip", "come_back")
+        self._write("(Trip comes back from the bar without a drink.)")
+        self.moment = "Trip has come back from the bar with nothing: he could not make the drink, and %s has not got one. He admits it in a few words and promises no other one now." % self._name()
+        self._rethink()
 
     def _pour(self, quiet=False):
         """Trip goes to the bar, mixes and serves: the game's own behaviour, with real glasses. True when he goes."""
-        if self.phase != "main":
+        verb = self.stage.pour_verb()
+        if self.phase != "main" or not verb:
             return False
-        if self.stage.another_round():
-            self.send("ACT %d 1 refill" % next(self.acts))
-            self.stage.did("trip", "refill")
-            self._write("(Trip goes to the bar for another round.)")
-            return True
-        if not self.stage.dry():
-            return False
-        self.send("ACT %d 1 make_drinks" % next(self.acts))
-        self.stage.did("trip", "make_drinks")
+        self.send("ACT %d 1 %s" % (next(self.acts), verb))
+        self.stage.did("trip", verb)
         if not quiet:
-            self._write("(Trip goes to the bar to make drinks.)")
+            self._write("(Trip goes to the bar %s.)" % ("to make drinks" if verb == "make_drinks" else "for another round"))
         return True
 
     def _serve(self, t):
-        """After a turn: a drink that was asked for, and not refused, is made, whatever the writer forgot."""
-        sg, g = self.stage, self.story.guest
-        said = stagemod.straight(" ".join(u.text for u in t.utts if u.text))
+        """After a turn: a drink that was asked for, and not refused, is made, whatever the writer forgot. One wish, one drink."""
+        sg = self.stage
         if t is self.pouring:
             self.pouring = None
             self._pour()
-        elif t.kind == "reply" and g.kind == "drink" and not (stagemod.FIRM if sg.asks > 1 else stagemod.REFUSES).search(said):
-            self._pour()
+        elif t.kind == "reply" and not t.end and (sg.wishing() or sg.hinting()) and self.story.guest.kind not in NO_HOST:
+            said = [(u.who, u.text, u.to) for u in t.utts if u.text]
+            v = stagemod.verdict(said, sg.asks)
+            if not sg.wishing():        # a line with a drink in it: only their yes makes a wish of it
+                v = -1 if v == -1 else 1 if v == 1 and any(sg.pours(w, x) for w, x, _ in said) else None
+            if v is not None and v < 0:
+                sg.refused()
+                self.offered = True             # and a minute later he does not offer one by himself
+            elif v == 0 and sg.asks <= 1 and stagemod.doubtful(said):
+                sg.doubt = True
+            elif v or v == 0 and not sg.doubt:
+                self._pour()
 
     def _ev_offer(self, p):
         """Trip stands in front of the guest with the drink he has made."""
+        self.stage.offer()
         self.moment = "Trip is standing in front of %s and holds out the drink he has made; he says so in one short line." % self._name()
         if self.phase == "main":
             self._rethink()
@@ -1024,7 +1084,7 @@ class SceneEngine:
 
     def _ev_pos(self, p):
         old = dict(self.pos)
-        self.stage.zone, self.stage.near = str(p.get("zone", self.stage.zone)), str(p.get("near", self.stage.near))
+        self.stage.position(p.get("zone"), p.get("near"), p.get("grace"), p.get("trip"))
         self.pos.update({k: str(p[k]) for k in ("zone", "near", "looking") if k in p})
         now = self.clock.now()
         if self.phase != "main" or not self.entered:
@@ -1039,8 +1099,10 @@ class SceneEngine:
     def _ev_glasses(self, p):
         """Who holds a glass, as the game sees it: the only truth about drinks."""
         got = self.stage.glasses(p.get("guest"), p.get("trip"), p.get("grace"))
-        if "guest" in got:
-            self._write("(Trip gives %s a drink.)" % self._name())
+        if "guest" in got and self.stage.given:         # else: their own glass, which stood somewhere (_ev_object writes that)
+            if not self.stage.told:
+                self._write("(Trip gives %s a drink.)" % self._name())
+            self.stage.told = True
             if self.phase == "main":
                 self._rethink()
 
@@ -1197,12 +1259,11 @@ class SceneEngine:
             if u.state == "sent":
                 u.state, u.t_start = "playing", now
                 self._sound(u, p)
-                if stagemod.DRINKS.search(u.text):
-                    self.stage.drink_talk = now
+                self.stage.heard(u.to, u.text)
                 if u.do == "go_phone":
                     self.stage.phone_by = u.who
                     self.later(1.8, lambda: self._phone_over("answered"))       # it rings until somebody is there
-                if u.turn.gen_done and u.do != "make_drinks":
+                if u.turn.gen_done and u.do not in stagemod.POURS:
                     self._serve(u.turn)         # all of the answer is known, and nobody said no: he goes while they talk
                 if u.do == "make_drinks":
                     self._write("(Trip goes to the bar to make drinks.)")
@@ -1212,8 +1273,9 @@ class SceneEngine:
                     self._write("(%s goes to the kitchen.)" % WHOM[u.who])
                 elif u.do == "come_back" and u.from_kitchen:
                     self._write("(%s comes back from the kitchen.)" % WHOM[u.who])
-                elif u.pours or u.who == "grace" and stagemod.ORDER.search(u.text) and not re.search(r"\b(?:before|don't|stop|never|without)\b", u.text, re.I):
-                    self._pour()         # she promises a drink, or sends him to the bar
+                elif u.pours or u.who == "grace" and self.stage.thirsty() and stagemod.ORDER.search(u.text) and not re.search(r"\b(?:before|don't|stop|never|without)\b", u.text, re.I):
+                    if not u.turn.gen_done or stagemod.verdict([(x.who, x.text, x.to) for x in u.turn.utts if x.text]) != -1:
+                        self._pour()     # she promises a drink, or sends him to the bar, and he does not say no
                 elif u.obj:
                     self.send("ACT %d %d look_at %s" % (next(self.acts), brainmod.WHO[u.who], u.obj))
         elif st in ("done", "cut", "fail"):
@@ -1240,11 +1302,11 @@ class SceneEngine:
         try:
             if pcm is None:
                 self.player.play_live(live, 1.0 if live.evened else self.speech.gain.get(u.who, 2.0), float(p.get("pan", 0) or 0), float(p.get("dist", 0) or 0),
-                                      1500 if p.get("shut") and u.turn.kind == "door" else 2200 if self.stage.in_kitchen(u.who) else 0)
+                                      1500 if p.get("shut") and u.turn.kind == "door" else 2200 if self.stage.apart(u.who) else 0)
                 return
             if p.get("shut") and u.turn.kind == "door":      # the guest stands outside the closed front door; words stay understandable
                 pcm = slotmod.muffle(pcm, u.rate, 1500)
-            elif self.stage.in_kitchen(u.who):
+            elif self.stage.apart(u.who):
                 pcm = slotmod.muffle(pcm, u.rate, 2200, 0.9)
             self.player.play(pcm, u.rate, float(p.get("pan", 0) or 0), float(p.get("dist", 0) or 0))
         except Exception as e:
@@ -1256,6 +1318,11 @@ class SceneEngine:
 
     def _heard(self, u, how):
         """A line is over for us: write it down, remember it."""
+        self._write_down(u, how)
+        self.script += self.meanwhile
+        self.meanwhile = []
+
+    def _write_down(self, u, how):
         text, full = u.text, True
         if u.t_start is None and how != "done":
             self.stage.undo(u.who, u.do)
@@ -1330,6 +1397,8 @@ class SceneEngine:
                         u.slot = None
                     self.stage.undo(u.who, u.do)
                     u.state, u.text = "cut", ""
+            if t.welcome and t.kind != "enter" and any(u.state == "done" for u in t.utts):      # the reason comes in its first line
+                self.welcomed = True
             if t.undo and sum(1 for u in t.utts if u.text) * 2 < max(1, len(t.utts)):      # most of it was never said: neither were its consequences
                 t.undo()
             t.undo = None
@@ -1347,6 +1416,7 @@ class SceneEngine:
                 u.cancel.set()
             self.cur.finished = self.cur.dead = True
         self.stop_timer(self.final_timer)
+        self._typed()
         self._think(False)
 
     def _drop(self, t):
@@ -1384,13 +1454,18 @@ class SceneEngine:
         """The evening as a script, what just happened, facts, at most one idea of the director (lean.py, local.py)."""
         c, st, b, n = self.cfg(), self.story, self.brief, self.brief.name()
         offer, ends, forced = "", [t.end] if t.end else [], None
+        t.rude = 0 < st.guest.rude == st.guest.said and st.guest.rudes >= {"patient": 4, "strict": 1}.get(b.book.opts["patience"], 2)
         urgent = bool(self.moment) and not self.moment.startswith("There was a short silence") and t.kind in ("idle", "reply", "event")      # a ringing phone, a glass held out
         if not t.end and t.kind in ("reply", "event", "idle", "enter"):
             offer, ends, forced = self.drama.brief(t.kind, st.elapsed, st.guest)
             w = b.warning(t.kind)
             if w:
                 offer = w + " " + offer
-            if not forced and self.entered and not b.small and t.kind in ("reply", "event") and b.strikes() and "throw_out" not in ends:
+            off = st.guest.sent_off and not forced and not b.small and not urgent
+            if off:                         # nothing else happens until it is clear whether they have thrown the guest out
+                offer, ends, t.other = w or "", [], True
+                self.drama.wait()
+            if not forced and self.entered and not b.small and (off or t.kind in ("reply", "event") and st.guest.struck and b.strikes()) and "throw_out" not in ends:     # not for a line long after it
                 ends = list(ends) + ["throw_out"]
                 offer += " If %s has now gone too far for good, they can throw %s out in these lines (end: \"throw_out\"); a warning is not that." % (n, n)
             if not b.small and b.enacted():
@@ -1398,10 +1473,11 @@ class SceneEngine:
             if urgent and not forced:       # one thing at a time: the next step of the story waits for the turn after this one
                 offer, ends = w or "", []
                 self.drama.wait()
+                t.other = True
         if forced:
             t.end = st.ending = forced
         me = self._name().upper() + "\n"
-        said = self.script[-1].startswith(me) if self.script else False
+        said = any(x.startswith(me.replace("\n", ": ")) for x in self._play()[-1:])      # also counts what is written, but not spoken yet
         now = b.now(t.kind, said, several=len(self.script) > 1 and self.script[-2].startswith(me), follows=self.follows, knocked=self.knocked, entered=self.entered,
                     asked=self.asked, end=t.end, forced=bool(forced), how=self._how_it_ends(t.end) if t.end else "")
         if self.moment and t.kind in ("idle", "reply", "event") and not t.end:
@@ -1434,7 +1510,7 @@ class SceneEngine:
                     else:
                         out.append("%s: %s" % (u.who.upper(), u.text))
                     line = u.line
-        return out
+        return out + self.meanwhile
 
     def _job_timeout(self, t, job):
         if t.dead or t.gen_done or t.job is not job or t.utts:
@@ -1472,16 +1548,23 @@ class SceneEngine:
     def _accept(self, t):
         """A committed turn is complete: numbers, secrets, endings."""
         st, r = self.story, t.res
-        before = (st.tension, st.grace, st.trip, st.bond, list(st.revealed), st.push)
+        before, known, struck, push, off = (st.tension, st.grace, st.trip, st.bond), list(st.revealed), st.guest.struck, st.push, st.guest.sent_off
+        d, kept, own, gain = self.drama, self.drama.keep(), [], 0.0
 
         def undo():
-            st.tension, st.grace, st.trip, st.bond, st.revealed, st.push = before
+            """Only what this turn has changed: the drama manager may have marked another secret in the meantime."""
+            st.tension, st.grace, st.trip, st.bond = before
+            st.revealed, st.push, st.guest.struck, st.guest.sent_off = [i for i in st.revealed if i not in own], st.push - gain, struck, off
+            d.back(kept)
         t.undo = undo
         if t.kind in ("door", "greet"):
             return
         self.brief.feel(t.kind, r)
         st.apply(r, t.answers)
-        self.drama.took(t.kind, [u.text for u in t.utts])
+        self.drama.took("" if t.other else t.kind, [u.text for u in t.utts])
+        own, gain = [i for i in st.revealed if i not in known], st.push - push
+        if t.answers:
+            st.guest.struck = False
         if self.drama.fails >= 4 and self.cfg()["standIn"] == "auto":       # the director is gone for good: the card takes over
             self.drama.close()
             self.drama = localmod.CardDirector(None, self.brief, st, st.length, self._seen_endings(st))
@@ -1491,6 +1574,9 @@ class SceneEngine:
             st.guest.warned_at = st.elapsed
         if sum(st.guest.kisses.values()) and any(u.to == "guest" and leanmod.CLEAR_NO.search(u.text) for u in t.utts) and (t.kind == "event" or any("kiss" in u.text.lower() for u in t.utts)):
             st.guest.refused = True
+        doubt = False
+        if not t.end and ("throw_out" in t.ends or not self.brief.small and t.kind in ("reply", "event", "idle")):
+            doubt = self._thrown_out(r, [(u.to, u.text) for u in t.utts], off, t)
         if r["end"] in t.ends and r["end"] and not t.end:
             if r["end"] in dramamod.LEAVING and not leanmod.says_it(r["end"], [(u.who, u.text) for u in t.utts]):
                 log.info("scene: ending %s not taken, nobody says it", r["end"])
@@ -1506,6 +1592,36 @@ class SceneEngine:
         if r["read"] and t.answers:
             self.send("NOTE 0 %s" % clean_text(r["read"], 120))
         resumemod.save(self)
+        if doubt and not t.end:     # ask at once, and begin nothing else in the meantime: no drinks, no phone
+            self._drop(self.next)
+            self.stage.refused()
+            self.offered = True     # and Trip does not play the host any more
+            if self.ring_plan:
+                self.ring_plan["at"] = max(self.ring_plan["at"], st.progress + 0.06)
+            self.next = self._new_turn("idle")
+
+    def _thrown_out(self, r, lines, off, t):
+        """Do they throw the guest out in this turn? Nobody can list all the words for it, so an ending that is not plain waits for the writer's next turn
+        (off): when that one ends the evening too, or says it plainly, it was meant. The other way round, too: after an insult they say it plainly, and the
+        writer has not ended the evening. True: the next turn decides."""
+        g, out = self.story.guest, leanmod.throws_out(lines)
+        if "throw_out" in t.ends:
+            if not self.fails:      # a turn that broke off decides nothing
+                g.sent_off = False
+            if off and out:
+                r["end"] = "throw_out"
+            if r["end"] == "throw_out":
+                if out or off and not leanmod.warns(lines):
+                    return False
+                r["end"] = ""
+                log.info("scene: ending throw_out not taken, %s", "it is only a warning or a question" if out is False else "the next turn decides")
+                g.sent_off = out is None
+                return g.sent_off
+        if (out or out is None and r["end"] == "throw_out") and t.rude and not self.brief.small and not self.fails:
+            log.info("scene: they ask the guest to go, the next turn decides")
+            g.sent_off = True
+            return True
+        return False
 
     def _clock_story(self):
         if self.t_enter is not None:
@@ -1528,6 +1644,11 @@ class SceneEngine:
                 self.brain.cancel()
                 self._brain_failed(t, "an old line")
             return
+        if self.entered and not t.end and t.kind in ("reply", "event", "idle"):
+            x = self.stage.honest(line.who, text, self.story.name, line.to)
+            if x != text:
+                log.info("scene: that drink does not exist: %s -> %s", text, x)
+                text = x
         for part in slotmod.split_long(text):       # the longest slot is 7.7 s
             u = Utt(t, line, part, "-", last)
             if not t.line_sent:
@@ -1535,9 +1656,8 @@ class SceneEngine:
                     u.do = line.do if line.who == "grace" and line.do in ("open_arms", "shrug", "cross_arms", "clear_throat", "hands_on_hips") and t.kind != "door" else "-"
                 else:
                     u.from_kitchen = self.stage.in_kitchen(line.who)
-                    if self.brief.small:        # it does not choose actions: the engine does
-                        line.do = self.brief.do.pop(line.who, line.do)
-                    u.pours = line.who == "grace" and not t.end and (line.do == "make_drinks" and self.stage.dry() or self.stage.on_the_way(text))
+                    line.do = self.brief.act(line.who, text, line.do)
+                    u.pours = line.who == "grace" and not t.end and bool(self.stage.pours("grace", text, line.do))
                     u.do, u.obj = self.stage.body(line, part, line.do, self.story.tension)
                     if self.answerer == line.who and self.stage.phone and self.stage.phone[0] == "ringing" and not self.stage.in_kitchen(line.who):
                         u.do, u.obj, self.answerer = "go_phone", None, ""
@@ -1546,7 +1666,7 @@ class SceneEngine:
                 if t.committed:
                     self._acted(u)
             elif line.who == "trip" and line.do == "-" and self.stage.on_the_way(part):
-                u.do = "make_drinks" if self.stage.dry() else "refill"      # the promise came in the second half of the line
+                u.do = self.stage.pour_verb()       # the promise came in the second half of the line
                 if t.committed:
                     self._acted(u)
             t.line_sent = True
@@ -1784,6 +1904,8 @@ class SceneEngine:
         if self.phase in ("off", "over", "loading"):
             return
         now = self.clock.now()
+        if self.held and not self._lets_type():         # the last lines have begun while the guest is typing
+            self._release()
         self._watchdog(now)
         self._flush()
         t = self.cur
@@ -1832,7 +1954,7 @@ class SceneEngine:
 
     def _watchdog(self, now):
         """The game never answers? The scene goes on as if the line had been played."""
-        if self.typing or not self.queue:
+        if self.held or not self.queue:
             return
         u = self.queue[0]
         limit = (u.gap + u.dur) / 1000.0 + (9.0 if self.cues_seen else 1.5)
@@ -1847,6 +1969,7 @@ class SceneEngine:
         """Everything of the turn has been heard: how long is the silence before the next one?"""
         t.finished = True
         t.undo = None
+        self.welcomed = self.welcomed or t.welcome
         st = self.story
         if t.kind == "door":
             self.next_at = now + 99999      # the knock or the door timer decides
@@ -1865,6 +1988,7 @@ class SceneEngine:
         self._serve(t)
         if t.answers:
             st.idle_streak = 0
+            self.stage.hint = None      # their answer is over: what they say next is about something else
         self.asked = any(u.text and u.to == "guest" and "?" in u.text for u in t.utts)
         # a real person needs time to read, think and type
         gap = 1.2 if self.drama.hurry() and not self.asked else 8.0 if self.asked else 5.0 if t.answers else min(6.5, 3.2 + 0.7 * st.idle_streak)
@@ -1937,6 +2061,11 @@ class SceneEngine:
         st = self.story
         if self.pouring and self.pouring.dead:          # the guest spoke first
             self.pouring, self.offered = None, False
+        if not self.moment and not self.answerer and st.guest.distress == 0 and not self._reason_heard():
+            self.moment = "Nobody has said yet why they asked %s to come tonight: one of them says it now, in plain words." % self.brief.name()
+            self.next = self._new_turn("idle")
+            self.next.welcome = True
+            return
         if not self.offered and not self.stage.served and self.stage.dry() and st.progress > 0.12 and st.guest.distress == 0 and not self.answerer and not self.moment:
             self.offered = True             # nobody has asked: he is a host after all
             self.moment = "Nobody has a drink yet. Trip offers a round and goes to the bar to make it."
@@ -1944,9 +2073,17 @@ class SceneEngine:
             return
         self.next = self._new_turn("idle")
 
+    def _reason_heard(self):
+        """Has the guest heard why they were asked to come? The prepared welcome is thrown away when they speak or act first."""
+        if not self.welcomed:
+            why = storymod.stems(self.story.ev.card["occasion"])
+            self.welcomed = len(why & storymod.stems(" ".join(t for _, t in self.story.recent_lines))) >= min(3, len(why))
+        return self.welcomed
+
     def _maybe_commit(self, now):
         n = self.next
-        if n is None or not n.ready() or not self.begun or self.typing:
+        ringing = self.stage.phone and self.stage.phone[0] == "ringing"         # that cannot wait until the guest has typed everything
+        if n is None or not n.ready() or not self.begun or self.typing and (self.held or not ringing):
             return
         if self.cur and not self.cur.finished:
             return
@@ -1967,6 +2104,8 @@ class SceneEngine:
         self.cur = n
         n.committed = True
         for u in n.utts:
+            if u.do in stagemod.POURS:          # written a while ago: he may be on it by now, or done
+                u.do = self.stage.pour_verb() if self.stage.thirsty() and self.stage.pour_verb() else "-"
             self._acted(u)
         if n.kind == "enter":
             self.phase = "main"
@@ -2029,9 +2168,10 @@ class SceneEngine:
         text = text or self.end_text or (st.ev.card["endings"].get(kind)) or {"throw_out": "The guest was thrown out.", "player_leaves": "The guest left.",
                                                           "fade": "Nobody said it."}.get(kind, "")
         self.send("ENDING 0 %s %s" % (kind, clean_text(text, 200)))
-        self._write("(%s)" % {"reconcile": "They stay together.", "grace_leaves": "Grace leaves.", "trip_leaves": "Trip leaves.", "separate": "They separate.",
+        kinds = dramamod.KINDS.get(kind, "the evening is over")
+        self._write("(%s)" % ({"reconcile": "They stay together.", "grace_leaves": "Grace leaves.", "trip_leaves": "Trip leaves.", "separate": "They separate.",
                               "truth": "Everything has been said.", "throw_out": "%s is thrown out." % self._name(), "player_leaves": "The door closes.",
-                              "fade": "The evening is over."}.get(kind) or dramamod.KINDS.get(kind, "The evening is over").capitalize() + ".")
+                              "fade": "The evening is over."}.get(kind) or kinds[0].upper() + kinds[1:] + "."))
         if self.epilogue:
             self._write("EPILOGUE\n" + self.epilogue)
         if self.library and self.entered:

@@ -190,6 +190,13 @@ public final class ModMood {
   }
 
   public static String releaseAll() {
+    if (!ModEngine.isWorkerThread()) {
+      return ModEngine.enqueue("Release both moods", new ModTask() {
+        public String run() {
+          return releaseAll();
+        }
+      });
+    }
     String a = release(ModGame.GRACE);
     String b = release(ModGame.TRIP);
     return a + " | " + b;

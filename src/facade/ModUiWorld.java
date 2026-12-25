@@ -242,7 +242,8 @@ final class ModUiWorld extends ModUiPage {
     mv.add(ctl(ModUiKit.btn("Rotate", ModUiTheme.G_REFRESH, new ModUiKit.Act() {
       void run() {
         if (selected < 0) return;
-        ModUi.result(ModWorld.rotateObject(selected, 0f, fyaw.floatValue(0f), 0f));
+        if (Float.isNaN(fyaw.floatValue(Float.NaN))) ModUi.toast("Type a yaw (degrees) first", ModLog.WARN);
+        else ModUi.result(ModWorld.rotateObject(selected, 0f, fyaw.floatValue(0f), 0f));
       }
     }).tip("Sets the yaw only (rotation x/z stay 0)")));
     objCard.add(mv);
@@ -326,13 +327,14 @@ final class ModUiWorld extends ModUiPage {
     return id == ModWorld.PLAYER_DRINK || id == ModWorld.TRIP_DRINK || id == ModWorld.GRACE_DRINK;
   }
 
+  /** What is left in the glass: they sip while this is above 0 and bring it back to the bar at 0. */
   static String fillName(int st) {
     switch (st) {
-      case 0: return "full";
-      case 1: return "3/4";
+      case 4: return "full";
+      case 3: return "3/4";
       case 2: return "half";
-      case 3: return "1/4";
-      case 4: return "empty";
+      case 1: return "1/4";
+      case 0: return "empty";
       default: return "?";
     }
   }
@@ -370,7 +372,7 @@ final class ModUiWorld extends ModUiPage {
       void run() {
         ModUi.result(ModWorld.givePlayerDrink(drink(), ModWorld.PLAYER_DRINK_ASK_TRIP));
       }
-    }).experimental().tip("Trip makes the drink and offers it the scripted way.")));
+    }).experimental().tip("Trip makes the drink at the bar, brings it and holds it out to you.")));
     c.add(p);
     c.add(ModUiKit.caption("Drink-making scene"));
     alsoGrace = new ModUiKit.Switch("Grace too", true);
@@ -380,7 +382,7 @@ final class ModUiWorld extends ModUiPage {
         ModUi.result(ModWorld.askTripToMakeDrinks(drink(), alsoGrace.isSelected()));
       }
     }).experimental()));
-    m.add(live(alsoGrace));
+    if (!ModScene.tonight()) m.add(live(alsoGrace)); // in a Remastered evening she always fetches hers
     c.add(m);
     drinkStatus = ModUiKit.text("");
     c.add(drinkStatus);
@@ -410,16 +412,16 @@ final class ModUiWorld extends ModUiPage {
       }
     }).tint(ModUiTheme.TRIP).experimental()));
     c.add(w);
-    c.add(ModUiKit.caption("Stuck reaching for an object?"));
+    c.add(ModUiKit.caption("Stuck reaching for an object? Stop and lower the arms"));
     JPanel r = ModUiKit.wrap(6, 6);
-    r.add(live(ModUiKit.btn("Reset Grace activations", ModUiKit.K_WARN, ModUiTheme.G_REFRESH, new ModUiKit.Act() {
+    r.add(live(ModUiKit.btn("Stop Grace", ModUiKit.K_WARN, ModUiTheme.G_REFRESH, new ModUiKit.Act() {
       void run() {
-        ModUi.result(ModWorld.resetActivations(ModGame.GRACE));
+        ModUi.result(ModWorld.letGo(ModGame.GRACE));
       }
     })));
-    r.add(live(ModUiKit.btn("Reset Trip activations", ModUiKit.K_WARN, ModUiTheme.G_REFRESH, new ModUiKit.Act() {
+    r.add(live(ModUiKit.btn("Stop Trip", ModUiKit.K_WARN, ModUiTheme.G_REFRESH, new ModUiKit.Act() {
       void run() {
-        ModUi.result(ModWorld.resetActivations(ModGame.TRIP));
+        ModUi.result(ModWorld.letGo(ModGame.TRIP));
       }
     })));
     c.add(r);
@@ -453,8 +455,12 @@ final class ModUiWorld extends ModUiPage {
     // phone
     JPanel ph = ModUiKit.column(6);
     ph.add(ModUiKit.caption("Phone / answering machine"));
-    phoneCombo = ModUiKit.combo(ModWorld.phoneBehaviors());
-    ph.add(ModUiKit.line(new java.awt.Component[] { live(phoneCombo), live(ModUiKit.btn("Ring", ModUiTheme.G_PHONE, new ModUiKit.Act() {
+    ArrayList calls = new ArrayList();
+    ModWorld.PhoneBehavior[] pb = ModWorld.phoneBehaviors();
+    for (int i = 0; i < pb.length; i++) if (pb[i].value <= 0 || !ModScene.tonight()) calls.add(pb[i]);
+    phoneCombo = ModUiKit.combo(calls.toArray());
+    if (ModScene.tonight()) ModUiKit.tip(phoneCombo, "The calls and messages recorded in 2005 are only in Enhanced and Classic.");
+    ph.add(ModUiKit.line(new java.awt.Component[] { live(phoneCombo), live(ModUiKit.btn("Go", ModUiTheme.G_PHONE, new ModUiKit.Act() {
       void run() {
         ModWorld.PhoneBehavior b = (ModWorld.PhoneBehavior) phoneCombo.getSelectedItem();
         if (b != null) ModUi.result(ModWorld.phoneCall(b.value));
@@ -490,7 +496,8 @@ final class ModUiWorld extends ModUiPage {
       }
     })));
     sf.add(sr);
-    muteSwitch = new ModUiKit.Switch("Mute all audio (experimental)", ModWorld.isMuted());
+    muteSwitch = new ModUiKit.Switch(ModScene.tonight() ? "Mute the game's noises (experimental)" : "Mute voices and noises (experimental)", ModWorld.isMuted());
+    ModUiKit.tip(muteSwitch, "The music goes on." + (ModScene.tonight() ? " The voices do not come from the game tonight." : ""));
     muteSwitch.addActionListener(new ModUiKit.Act() {
       void run() {
         ModUi.result(ModWorld.mute(muteSwitch.isSelected()));
@@ -520,7 +527,7 @@ final class ModUiWorld extends ModUiPage {
     JPanel rr = ModUiKit.wrap(6, 6);
     rr.add(live(ModUiKit.btn("Grab player", ModUiKit.K_DANGER, ModUiTheme.G_HAND, new ModUiKit.Act() {
       void run() {
-        if (ModUi.confirm("Trip grabs the player", "Let Trip grab the player? Risky: the effect on the story is unknown.")) {
+        if (ModUi.confirm("Trip grabs the player", "Let Trip grab the player? Risky: he may hold on until you press 'Throw out'.")) {
           ModUi.result(ModWorld.tripGrabsPlayer());
         }
       }

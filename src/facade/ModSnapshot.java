@@ -210,7 +210,7 @@ public final class ModSnapshot {
 
   public final boolean statesValid;
   public final long statesTime;
-  /** getAllObjectStates value per object, -1 = not reported. Drinks: probably fill level 0 full..4 empty. */
+  /** getAllObjectStates value per object, -1 = not reported. Drinks: what is left, 4 full .. 0 empty. */
   public final int[] objectState;
 
   public final float playerX, playerY, playerZ, playerYaw;

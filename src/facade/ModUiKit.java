@@ -1491,6 +1491,8 @@ final class ModUiKit {
       getTableHeader().setBackground(ModUiTheme.CARD_HI);
       setAutoResizeMode(JTable.AUTO_RESIZE_SUBSEQUENT_COLUMNS);
       setFocusable(true);
+      // Java's tables keep Esc for themselves ("cancel editing"), also when nothing is edited; here it closes the menu
+      getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT).put(javax.swing.KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_ESCAPE, 0), "none");
     }
 
     protected void paintComponent(Graphics g) {

@@ -91,6 +91,8 @@ final class ModUiParams extends ModUiPage {
     f.add(groupSeg);
     f.add(ModUiKit.text("Values refresh every couple of seconds. Your edits are never overwritten: pick or type a value "
         + "and press Set. Read-only values are maintained by the game; 'no effect' fields exist but the game never reads them."));
+    if (ModScene.tonight()) f.add(ModUiKit.text("Tonight is a Remastered evening: only the moods have an effect. The "
+        + "other values belong to the original story, which is silent."));
     body.add(f);
 
     list = ModUiKit.column(8);
@@ -130,6 +132,11 @@ final class ModUiParams extends ModUiPage {
       add(count);
       add(ModUiKit.filler(), ModUiKit.LineLayout.GROW);
     }
+  }
+
+  /** Moods work in every evening; every other parameter belongs to the original story. */
+  private JComponent gate(ModParams.Param p, JComponent c) {
+    return ModParams.G_GRACE_MOOD.equals(p.group) || ModParams.G_TRIP_MOOD.equals(p.group) ? ready(c) : dm(c);
   }
 
   /** One parameter: description on the left; live value, editor and Set on the right. */
@@ -195,7 +202,7 @@ final class ModUiParams extends ModUiPage {
               ModUi.result(ModParams.set(ParamRow.this.p, v));
             }
           });
-          dm(cb);
+          gate(p, cb);
         } else {
           final ModUiKit.Field fld = ModUiKit.field(190, hint(p), null);
           editor = fld;
@@ -213,11 +220,11 @@ final class ModUiParams extends ModUiPage {
               set.doClick();
             }
           });
-          dm(fld);
+          gate(p, fld);
         }
         set.compact();
         add(editor);
-        add(dm(set));
+        add(gate(p, set));
       } else {
         editor = null;
         set = null;
@@ -446,6 +453,16 @@ final class ModUiParams extends ModUiPage {
     }
     rawModel.setRows(rws);
     rawInfo.text(fs.length == 0 ? "No such class or no public static fields" : fs.length + " fields" + (constant ? " (constant table)" : ""));
+  }
+
+  /** The page may have been built before the game had made its memories. */
+  void shown() {
+    String[] names = ModParams.memoryNames();
+    if (names.length == memCombo.getItemCount()) return;
+    Object sel = memCombo.getSelectedItem();
+    memCombo.removeAllItems();
+    for (int i = 0; i < names.length; i++) memCombo.addItem(names[i]);
+    if (sel != null) memCombo.setSelectedItem(sel);
   }
 
   void refresh(ModSnapshot s) {

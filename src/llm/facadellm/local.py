@@ -20,13 +20,10 @@ import re
 
 from . import book as bookmod, brain as brainmod, drama, lean, stage as stagemod, story as storymod
 from .book import Block
+from .lean import OTHER, WHOM
 
-OTHER = {"grace": "trip", "trip": "grace"}
-WHOM = {"grace": "Grace", "trip": "Trip"}
 DOES = {"make_drinks": "goes to the bar to make drinks", "refill": "goes to the bar for another round", "go_couch": "comes to the couch", "go_bar": "goes to the bar", "go_window": "goes to the window", "go_kitchen": "goes to the kitchen",
         "storm_kitchen": "goes away to the kitchen, hurt", "go_paintings": "goes to the paintings", "approach_player": "comes closer", "step_back": "steps back", "go_phone": "goes to the phone"}
-# "... with trip": the name is not a call when one of these stands before it
-ABOUT = set("with about than and or of to for from love loves hate hates is was are like likes leave left kiss kissed marry married on at by w see saw trust tell ask hug forgive believe not poor over".split())
 OUT = re.compile(r"\b(?:get out\b(?! of (?:here|bed|town))|go home|leave now|leave my|you (?:need|have) to (?:leave|go)|get lost)\b|^(?:just )?(?:go|leave|out)\b(?: now)?[.!]", re.I)
 SCRIPT_CHARS = 9000         # about 2500 tokens: more of the evening than this only confuses them
 
@@ -78,7 +75,6 @@ class LocalBrief(lean.Brief):
         self.cut_at, self.summary = 0, ""
         self.lead = "trip"          # who begins the next turn; always known: an open choice halves the speed of the grammar
         self.closing = None         # the ending of this turn
-        self.do = {}                # {who: action}: what a body does in the next turn; the model only writes words
 
     def new(self):
         """Who is somebody else tonight than in the examples."""
@@ -218,30 +214,23 @@ class LocalBrief(lean.Brief):
         self.lead = idea or self.lead
         return "%s says nothing and listens. Grace and Trip talk to each other.%s" % (n, close)
 
-    def spoken_to(self):
-        """Who has to answer: a name at the beginning or the end, whoever is courted or insulted; a line about "her" is meant for him."""
-        g, t = self.st.guest, self.st.guest.text.lower()
-        m = re.search(r"\b(\w+)\W+(grace|trip)\W*$", t)
-        if g.called or m and m.group(1) not in ABOUT:
-            return g.called or m.group(2)
-        if g.kind in ("flirt", "insult") and g.target in WHOM and not re.search(r"\b(?:he|she|him|her)\b", t):
-            return g.target
-        about = [w for w, x in (("grace", "she|her|hers|grace"), ("trip", "he|him|his|trip")) if re.search(r"\b(?:%s)\b" % x, t)]
-        return OTHER[about[0]] if len(about) == 1 else None
-
     def bodies(self, kind, said, end):
         """Who does what in the next turn: what the guest asked for, or now and then a walk through the room."""
         st, sg = self.st, self.sg
         if kind == "reply" and said and not end:
             if st.guest.kind == "drink" and (sg.dry() or sg.another_round()):
                 return {"trip": "make_drinks" if sg.dry() else "refill"}
-            ask = st.asked_to_move() if st.guest.kind not in ("melon", "kickme", "slur", "kys", "distress") else None
+            ask = self.asked()
             return {ask[0]: ask[1]} if ask else {}
         if kind == "idle" and not end and st.rng.random() < 0.4:
             who = st.rng.choice(("grace", "trip"))
             verb = sg.wander(who) if sg.now() - sg.moved[who] > 40 else None
             return {who: verb} if verb else {}
         return {}
+
+    def act(self, who, text, do):
+        """A small model does not choose actions: the engine does."""
+        return self.sg.along(who, self.do.pop(who, do))
 
     def quiet(self, asked):
         return ""
@@ -507,6 +496,13 @@ class CardDirector(drama.Director):
                 self.st.reveal(sid)
                 a = OTHER[self.st.ev.secrets[sid]["owner"]]
                 self.after = self.rng.choice(AFTER) % (WHOM[a], WHOM[OTHER[a]])
+
+    def keep(self):
+        return drama.Director.keep(self) + (list(self.beats), list(self.small), self.after, self.led, self.said_at)
+
+    def back(self, kept):
+        drama.Director.back(self, kept)
+        self.beats, self.small, self.after, self.led, self.said_at = kept[2:]
 
     def hurry(self):
         """A guest who talks all the time leaves no silence for the story: its next step follows right after the answer."""

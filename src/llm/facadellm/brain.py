@@ -10,6 +10,7 @@ The output is constrained by a JSON schema in both (turn_schema, local_schema), 
 written at a time (Brain has one worker thread); the director's questions (`side`) give way to it at once.
 """
 import ctypes
+import difflib
 import http.client
 import json
 import logging
@@ -440,16 +441,21 @@ class Line:
 
 HEAD_RE = re.compile(r"^\s*(grace|trip)\b\s*>?\s*([^:]{0,120}?)\s*:(?:\s|$)", re.I)
 DO_ALIAS = {"laugh": "-", "smile": "-", "nod": "-", "sigh": "-", "none": "-", "sit": "go_couch", "sit_down": "go_couch", "go_sit": "go_couch", "walk_away": "turn_away", "look_away": "turn_away",
-            "leave": "go_kitchen", "storm_off": "storm_kitchen", "storm_out": "storm_kitchen", "hug": "approach_player", "kiss": "approach_player", "pour": "make_drinks", "pour_drinks": "make_drinks",
+            "leave": "go_kitchen", "storm_off": "storm_kitchen", "storm_out": "storm_kitchen", "hug": "approach_player", "kiss": "approach_player", "pour": "make_drinks", "pour_drinks": "make_drinks", "refill": "make_drinks",
+            "make_drink": "make_drinks", "pour_drink": "make_drinks", "mix_drinks": "make_drinks", "mix_drink": "make_drinks", "get_drinks": "make_drinks", "get_drink": "make_drinks",
             "drink": "sip", "take_drink": "sip", "point_at": "point", "approach": "approach_player", "approach_guest": "approach_player", "face_guest": "face_player", "throw_hands": "open_arms",
             "stand_up": "-", "freeze": "step_back", "gasp": "step_back", "back_away": "step_back", "slam": "dismiss", "wave_off": "dismiss", "cry_softly": "cry", "sob": "cry", "go_painting": "go_paintings",
             "go_photo": "go_italy_picture", "go_picture": "go_wedding_picture", "look_down": "turn_away", "beg": "plead", "touch_face": "think", "rub_neck": "clear_throat", "suggest": "suggest"}
+
+
+SPOUSE = ("spouse", "husband", "wife", "partner")
 
 
 def parse_head(who, rest):
     """'guest hurt1 turn_away' in any order, with unknown words -> (to, mood, strength, do). Nothing is ever dropped."""
     to = mood = do = None
     st = 1
+    rest = re.sub(r"^\s*(grace|trip)(?=[a-z]+[0-3]\b)", r"\1 ", rest, flags=re.I)       # "Gracehappy2"
     for i, w in enumerate(re.split(r"[\s,>]+", rest.strip().lower())):
         m = re.match(r"^([a-z]+)([0-3])$", w)
         if m or w in MOODS or w in MOOD_ALIAS:
@@ -462,7 +468,8 @@ def parse_head(who, rest):
         elif w == "-" or w in VERBS or w in DO_ALIAS or "_" in w:
             do = w if w in VERBS else DO_ALIAS.get(w, "-")
         elif i == 0:
-            to = w if w in ("grace", "trip", "nobody") else "nobody" if w in ("none", "self", "himself", "herself", "air", "window") else "guest"
+            to = "nobody" if w in ("nobody", "none", "self", "himself", "herself", "air", "window") else "trip" if w in SPOUSE and who == "grace" else "grace" if w in SPOUSE else next(
+                iter(difflib.get_close_matches(w, ("grace", "trip"), 1, 0.75)), "guest")         # misspelt; nobody the player can be is called anything like it
     return (to if to and to != who else "guest"), mood or "neutral", st, do or "-"
 
 

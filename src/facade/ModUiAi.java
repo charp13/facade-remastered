@@ -59,12 +59,13 @@ final class ModUiAi extends ModUiPage {
 
   private static final String[] MODE_VALUES = { "remaster", "enhanced", "classic" };
   private ModUiKit.KV story;
-  private int kScene, kTitle, kAct, kTension, kGrace, kTrip, kBond;
   private ModUiKit.Text sceneNote;
+  private final ArrayList remote = new ArrayList();
+  private int remoteOn = -1;
   private int stageChar;
 
   /** What this evening runs as; a mode picked here only counts from the next start. */
-  private final boolean remaster = "remaster".equals(ModScene.mode());
+  private final boolean remaster = ModScene.tonight();
 
   private static int modeIndex() {
     return indexOf(MODE_VALUES, ModScene.mode());
@@ -146,26 +147,20 @@ final class ModUiAi extends ModUiPage {
     ModUiKit.Seg mode = new ModUiKit.Seg(new String[] { "Remastered (AI evening)", "Enhanced (original + AI)", "Classic" },
         ModUiKit.range(0, 3), true, null, new ModUiKit.Pick() {
       public void picked(int v) {
-        ModSettings.set("ai.mode", MODE_VALUES[v]);
-        ModSettings.setBool(ModSettings.AI_ENABLED, v != 2);
+        ModSettings.nextMode(MODE_VALUES[v]);
         ModUi.toast("Saved: takes effect the next time the game starts", ModLog.INFO);
       }
     });
     mode.setSelectedValue(modeIndex());
     c.add(mode);
-    story = new ModUiKit.KV(110);
-    kScene = story.row("Story engine");
-    kTitle = story.row("Tonight");
-    kAct = story.row("Act");
-    kTension = story.row("Tension");
-    kGrace = story.row("Grace & you");
-    kTrip = story.row("Trip & you");
-    kBond = story.row("Grace & Trip");
+    c.add(ModUiKit.dim("Counts from the next start of the game."));
+    if (!remaster) return c; // the rest belongs to a Remastered evening
+    story = storyRows();
     c.add(story);
     c.add(ModUiKit.caption("Director's note (spoilers)"));
     sceneNote = new ModUiKit.Text("-", ModUiTheme.FONT_SMALL, ModUiTheme.TEXT_DIM);
     c.add(sceneNote);
-    c.add(ModUiKit.caption("Stage remote: direct them yourself"));
+    c.add(ModUiKit.caption("Stage remote: direct them yourself (while the evening runs)"));
     ModUiKit.Seg who = new ModUiKit.Seg(new String[] { "Grace", "Trip" }, ModUiKit.range(0, 2), true, null, new ModUiKit.Pick() {
       public void picked(int v) {
         stageChar = v;
@@ -178,18 +173,38 @@ final class ModUiAi extends ModUiPage {
     JPanel b = ModUiKit.wrap(6, 6);
     for (int i = 0; i < verbs.length; i++) {
       final String verb = verbs[i];
-      b.add(ModUiKit.btn(ModGame.humanize(verb), -1, new ModUiKit.Act() {
+      ModUiKit.Btn v = ModUiKit.btn(ModGame.humanize(verb), -1, new ModUiKit.Act() {
         void run() {
-          if (!ModScene.owns()) ModUi.toast("Only during a Remastered evening", ModLog.WARN);
-          else ModStage.doAct(0, stageChar, verb, null);
+          if (stageChar == ModGame.GRACE && (verb.equals("kneel") || verb.equals("stand_up"))) ModUi.toast("Only Trip can kneel", ModLog.WARN);
+          else ModStage.doAct(-1, stageChar, verb, null);
         }
-      }));
+      });
+      if (verb.equals("make_drinks")) v.tip("Always Trip");
+      remote.add(v);
+      b.add(v);
     }
     c.add(b);
     return c;
   }
 
-  private static String storyValue(String key) {
+  /** How tonight's story stands (Remastered); also on the Dashboard. */
+  static ModUiKit.KV storyRows() {
+    String[] rows = { "Story engine", "Tonight", "Act", "Tension", "Grace & you", "Trip & you", "Grace & Trip" };
+    ModUiKit.KV kv = new ModUiKit.KV(118);
+    for (int i = 0; i < rows.length; i++) kv.row(rows[i]);
+    return kv;
+  }
+
+  static void fillStory(ModUiKit.KV kv) {
+    String[] keys = { "title", "act", "tension", "grace", "trip", "bond" };
+    kv.set(0, ModScene.stateText(), ModScene.owns() ? ModUiTheme.GREEN : ModUiTheme.TEXT_DIM);
+    for (int i = 0; i < keys.length; i++) {
+      String v = storyValue(keys[i]);
+      kv.set(i + 1, keys[i].equals("tension") && !v.equals("-") ? v + " / 10" : v, null);
+    }
+  }
+
+  static String storyValue(String key) {
     String st = " " + ModScene.storyState();
     int i = st.indexOf(" " + key + "=");
     if (i < 0) return "-";
@@ -281,7 +296,8 @@ final class ModUiAi extends ModUiPage {
     ModUiKit.Btn restart = ModUiKit.btn("Restart AI helper", ModUiTheme.G_REFRESH, new ModUiKit.Act() {
       void run() {
         ModAi.restartHelper();
-        ModUi.toast("Restarting the AI helper...", -1);
+        ModUi.toast(ModScene.stateText().startsWith("failed") ? "Restarting the AI helper; this evening cannot start any more, only the next one"
+            : "Restarting the AI helper...", -1);
       }
     });
     featureGated.add(restart);
@@ -289,6 +305,7 @@ final class ModUiAi extends ModUiPage {
     ModUiKit.Btn status = ModUiKit.btn("Refresh status", ModUiTheme.G_INFO, new ModUiKit.Act() {
       void run() {
         ModAi.requestStatus();
+        ModUi.toast("Asking the AI helper...", -1);
       }
     });
     featureGated.add(status);
@@ -661,15 +678,16 @@ final class ModUiAi extends ModUiPage {
   // =====================================================================================
 
   void refresh(ModSnapshot s) {
-    story.set(kScene, ModScene.stateText(), ModScene.owns() ? ModUiTheme.GREEN : ModUiTheme.TEXT_DIM);
-    story.set(kTitle, storyValue("title"), null);
-    story.set(kAct, storyValue("act"), null);
-    story.set(kTension, storyValue("tension") + (storyValue("tension").equals("-") ? "" : " / 10"), null);
-    story.set(kGrace, storyValue("grace"), null);
-    story.set(kTrip, storyValue("trip"), null);
-    story.set(kBond, storyValue("bond"), null);
-    String n = ModScene.directorNote();
-    sceneNote.setText(n.length() == 0 ? "-" : n);
+    if (remaster) {
+      fillStory(story);
+      String n = ModScene.directorNote();
+      sceneNote.setText(n.length() == 0 ? "-" : n);
+      int playing = ModScene.playing() ? 1 : 0;
+      if (playing != remoteOn) {
+        remoteOn = playing;
+        ModUiKit.enable(remote, playing == 1);
+      }
+    }
     boolean on = ModAi.isEnabled();
     int e = on ? 1 : 0;
     if (e != lastEnabled) {

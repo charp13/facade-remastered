@@ -280,6 +280,41 @@ public final class ModAbl {
     return true;
   }
 
+  /**
+   * Asks something on the character's own thread (nothing the character does changes meanwhile) and waits for the answer: null or
+   * a text. A character who does not answer within three seconds stands still. Never from Grace's or Trip's thread.
+   */
+  static String ask(int ch, final ModEngine.Query q) {
+    final Object[] box = new Object[2]; // {answer, "done" or "late"}
+    boolean ok = onThread(ch, new Runnable() {
+      public void run() {
+        synchronized (box) {
+          if (box[1] != null) return;
+          try {
+            box[0] = q.query();
+          } catch (Throwable t) {
+            box[0] = "Failed: " + t;
+          }
+          box[1] = "done";
+          box.notifyAll();
+        }
+      }
+    });
+    if (!ok) return "Not now: " + ModGame.charName(ch) + " is not ready yet";
+    synchronized (box) {
+      long end = System.currentTimeMillis() + 3000;
+      try {
+        for (long left = 3000; box[1] == null && left > 0; left = end - System.currentTimeMillis()) box.wait(left);
+      } catch (InterruptedException ignored) {
+      }
+      if (box[1] == null) {
+        box[1] = "late";
+        return "Not now: " + ModGame.charName(ch) + " does not answer";
+      }
+      return (String) box[0];
+    }
+  }
+
   /** Whether the character registered a (non-joint) behaviour with exactly this signature. */
   static boolean registered(int ch, String signature) {
     String key = ch + ":" + signature;

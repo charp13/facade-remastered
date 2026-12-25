@@ -104,7 +104,7 @@ public class LlmBridgeTest {
     });
     ModScene.handle("HOLD", 0, "1");
     ModScene.handle("VOICE", 7001, "0 808 2500 1 1 player - 0 Hello there.");
-    ModScene.handle("VOICE", 7002, "1 309 1800 1 1 player - 0 Come in.");
+    ModScene.handle("VOICE", 7002, "1 1081 1800 1 1 player - 0 Come in.");
     check(length(7001, 2500) && length(7002, 1800), "VOICE: the estimated length is queued");
     check(ModScene.handle("DUR", 7002, "3120") && length(7002, 3120), "DUR corrects a queued line");
     check(length(7001, 2500), "DUR leaves the other line alone");
@@ -117,6 +117,15 @@ public class LlmBridgeTest {
     ModScene.handle("VOICE", 7003, "0 808 2500 1 1 player - 0 nobody hears this");
     ModScene.handle("CUT", 0, "0");
     check(length(7001, -1) && length(7003, -1), "DUR for a finished cue is ignored");
+    // in the place of these the engine plays the 2005 recording of the guest's name (notes/native_api.md 2.1)
+    cues.setLength(0);
+    ModScene.handle("HOLD", 0, "1");
+    ModScene.handle("VOICE", 7004, "1 309 420 1 1 player - 0 What?");
+    ModScene.handle("VOICE", 7005, "0 205 420 1 1 player - 0 What?");
+    ModScene.handle("VOICE", 7006, "1 1081 420 1 1 player - 0 What?");
+    check(length(7006, 420) && length(7004, -1) && length(7005, -1) && cues.toString().endsWith("7004fail 7005fail "), "a script that says the guest's name is never pushed: " + cues);
+    ModScene.handle("CUT", 0, "0");
+    length(7006, -1);
   }
 
   /** The stage works on its own thread: gives it a moment to get there. */

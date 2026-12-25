@@ -102,6 +102,7 @@ public final class ModNlu {
     }
     if (ModNluMain.NLU == null || ModTextHook.calls() == 0) return "NLU not ready";
     if (ModGame.computePhase() == ModGame.PHASE_LOADING) return "Scene not live yet; the drama manager is still loading";
+    if (ModScene.tonight() && !ModScene.playing()) return "Not said: nobody listens (tonight's evening: " + ModScene.stateText() + ")";
     synchronized (WAITING) {
       if (WAITING.size() >= 8) return "Too many lines are waiting";
       WAITING.add(t);

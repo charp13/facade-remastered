@@ -12,7 +12,8 @@ import javax.swing.JScrollPane;
 /**
  * Base class of an overlay page. A page builds its components once (lazily), then receives refresh(snapshot)
  * at most 4 times per second while the overlay is visible and the page is selected.
- * Components registered with live()/dm() are enabled only when the scene is live / the drama manager exists.
+ * Components registered with live()/ready() are enabled only when the scene is live / the drama manager exists; dm() and
+ * recorded() are for controls that have no meaning in a Remastered evening: there they rest, with the reason as tooltip.
  */
 abstract class ModUiPage {
   final String key;
@@ -21,10 +22,16 @@ abstract class ModUiPage {
   final int glyph;
   /** Show the "scene not live" banner on this page. */
   boolean needsLive;
+  /** The whole page steers the original story: say so in a Remastered evening. */
+  boolean oldStory;
+
+  /** Why a control rests in a Remastered evening. */
+  static final String OLD_STORY = "Only in Enhanced and Classic. Tonight is a Remastered evening: the AI runs the story, and the original one is silent.";
+  static final String OLD_VOICES = "Only in Enhanced and Classic. In a Remastered evening the recordings of 2005 stay silent.";
 
   private JComponent component;
   private final ArrayList liveGated = new ArrayList();
-  private final ArrayList dmGated = new ArrayList();
+  private final ArrayList readyGated = new ArrayList();
   private int lastLive = -1, lastDm = -1;
   private JComponent banner;
   private ModUiKit.Text bannerText;
@@ -106,10 +113,31 @@ abstract class ModUiPage {
     return c;
   }
 
-  /** Registers a component that needs the drama manager. Returns it. */
+  /** Registers a component that steers the original story: it needs the drama manager, and rests in a Remastered evening. Returns it. */
   JComponent dm(JComponent c) {
-    dmGated.add(c);
+    if (ModScene.tonight()) return rests(c, OLD_STORY);
+    return ready(c);
+  }
+
+  /** Registers a component that works in every evening as soon as the characters' own data exist. Returns it. */
+  JComponent ready(JComponent c) {
+    readyGated.add(c);
     if (lastDm == 0) c.setEnabled(false);
+    return c;
+  }
+
+  /** Registers a component that plays recordings of 2005. Returns it. */
+  JComponent recorded(JComponent c) {
+    return ModScene.tonight() ? rests(c, OLD_VOICES) : live(c);
+  }
+
+  /** Disabled for this evening; pointing at it tells why. */
+  static JComponent rests(JComponent c, String why) {
+    c.setEnabled(false);
+    ModUiKit.tip(c, why);
+    for (int i = 0; i < c.getComponentCount(); i++) {
+      if (c.getComponent(i) instanceof JComponent) rests((JComponent) c.getComponent(i), why);
+    }
     return c;
   }
 
@@ -120,10 +148,13 @@ abstract class ModUiPage {
       lastLive = live;
       ModUiKit.enable(liveGated, live == 1);
       if (banner != null) {
-        boolean show = needsLive && live == 0;
-        if (show) {
+        boolean old = oldStory && ModScene.tonight();
+        boolean show = old || needsLive && live == 0;
+        if (old) {
+          bannerText.setText(OLD_STORY + " How tonight's story stands is on the page AI.");
+        } else if (show) {
           bannerText.setText("The apartment scene is not live yet (" + s.phaseName + "). Controls that talk to the 3D engine "
-              + "unlock automatically when it starts; story values may already work during the intro.");
+              + "unlock automatically when it starts" + (ModScene.tonight() ? "." : "; story values may already work during the intro."));
         }
         if (banner.isVisible() != show) {
           banner.setVisible(show);
@@ -133,7 +164,7 @@ abstract class ModUiPage {
     }
     if (dm != lastDm) {
       lastDm = dm;
-      ModUiKit.enable(dmGated, dm == 1);
+      ModUiKit.enable(readyGated, dm == 1);
     }
     refresh(s);
   }

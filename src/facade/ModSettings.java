@@ -41,8 +41,8 @@ public final class ModSettings {
   public static final String AI_TTS_TRIP = "ai.tts.trip";
   public static final String AI_TTS_RATE = "ai.tts.rate";               // int -10..10
   public static final String AI_TTS_VOLUME = "ai.tts.volume";           // int 0..100
-  public static final String AI_DEADLINE_NLU = "ai.deadline.nlu";       // ms, default 1500
-  public static final String AI_DEADLINE_ANSWER = "ai.deadline.answer"; // ms, default 6000
+  public static final String AI_DEADLINE_NLU = "ai.deadline.nlu";       // ms, default 1500 (a model on this PC: 2500)
+  public static final String AI_DEADLINE_ANSWER = "ai.deadline.answer"; // ms, default 6000 (a model on this PC: 8000)
   public static final String AI_DEADLINE_DIRECTOR = "ai.deadline.director"; // ms, default 20000
   public static final String AI_MOUTH_SHAPES = "ai.mouthShapes";        // 10 ints, level 0..9 -> shape
 
@@ -190,6 +190,21 @@ public final class ModSettings {
 
   public static void setBool(String key, boolean v) {
     set(key, v ? "true" : "false");
+  }
+
+  /**
+   * The mod menu chooses how the next evening runs. "Replay" in the game's end menu starts it without the launcher, so everything
+   * the launcher writes for a mode is written here as well (src/launcher/LauncherSettings.cs, ToKeys).
+   */
+  static void nextMode(String mode) {
+    String was = get("ai.mode", "").trim();
+    set("ai.mode", mode);
+    setBool(AI_ENABLED, !mode.equals("classic"));
+    if (!mode.equals("enhanced") || was.equals(mode)) return; // what somebody has switched in the menu during an Enhanced evening stays
+    if (get(AI_PROVIDER, "").trim().length() == 0) set(AI_PROVIDER, "ollama");
+    set(AI_UNDERSTANDING, "assist");
+    set(AI_ANSWERS, "generated");
+    set(AI_DIRECTOR, "on");
   }
 
   /** {x, y, w, h} or null. */

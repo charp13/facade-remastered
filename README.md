@@ -87,13 +87,14 @@ The online services are for adults, and their own terms apply.
 
 Press **Insert** while you play. It works in all three versions, also without any AI, and the launcher can put it on another key.
 
-- **Characters**: moods, faces, gestures, positions and lines of Grace and Trip
-- **Story** and **Therapy & Endings**: tension, whose side they think you are on, the parts of the evening, and which ending you get. These steer the original story, so they are for Enhanced and Classic
+- **Characters**: moods, faces, gestures and positions of Grace and Trip; in Enhanced and Classic also every line recorded in 2005
+- **Story** and **Therapy & Endings**: tension, whose side they think you are on, the parts of the evening, and which ending you get. These steer the original story, so they are for Enhanced and Classic. In a Remastered evening they rest
 - **World & Objects**: move things, hand out drinks, open the door, music and sound
 - **Player**: a map of the apartment, jump to any spot, and say something without typing it in the game
-- **AI**: who writes and who speaks tonight
+- **AI**: who writes and who speaks tonight; in a Remastered evening also how the story stands, and stage directions you give Grace and Trip yourself
 - **Parameters**: every value of the game that is known, with its meaning
-- **Stageplays**, **Settings & Log**: save the evening so far, where the menu sits, and what the mod is doing
+- **Stageplays**: read the evenings that were written down, or save this one and quit the game
+- **Settings & Log**: where the menu sits, and what the mod is doing
 
 It is made for experimenting and can upset the evening. That is half the fun, but keep it closed if you want to be surprised.
 

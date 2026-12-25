@@ -95,7 +95,9 @@ public final class ModStageplays {
         if (r <= 0) break;
         off += r;
       }
-      String text = new String(buf, 0, off);
+      String text = new String(buf, 0, off, "UTF-8"); // written by the AI helper
+      int bad = text.indexOf('\uFFFD');
+      if (bad >= 0 && bad < text.length() - 3) text = new String(buf, 0, off); // written by the game itself, in Windows' code page
       if (len > maxBytes) text = text + "\n\n... [truncated at " + maxBytes + " of " + len + " bytes]";
       return text;
     } catch (Throwable t) {

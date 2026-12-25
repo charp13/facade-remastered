@@ -1,7 +1,7 @@
 # Offline smoke test of the overlay UI on the bundled Java 1.4.2 JRE (no game needed).
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File util\test\run_ui_smoke.ps1 [-Helper]
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File util\test\run_ui_smoke.ps1 [-Helper] [-Mode classic|enhanced|remaster]
 # Build the mod first (util\build_mod.ps1). Screenshots go to notes\screenshots.
-param([switch]$Helper)
+param([switch]$Helper, [ValidateSet('classic', 'enhanced', 'remaster')][string]$Mode = 'classic')
 $ErrorActionPreference = 'Stop'
 $modRoot = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $testDir = $PSScriptRoot
@@ -30,6 +30,7 @@ $bad = & $javap -c ($built | ForEach-Object { $_.FullName }) | Select-String -Pa
 if ($bad) { throw "Illegal ldc <Class> in the test harness:`n$($bad -join "`n")" }
 
 $settings = Join-Path $buildDir 'smoke-settings.properties'   # never touch the real util\mod\facademod.properties
+[IO.File]::WriteAllText($settings, "ai.mode=$Mode`r`nai.enabled=$(if ($Mode -eq 'classic') { 'false' } else { 'true' })`r`n")
 $cp = "$buildDir;$modDir;$classes"
 $javaArgs = @('-Xverify:none', "-Dfacade.modSettings=$settings", '-cp', $cp, 'facade.UiSmoke', $shots)
 if ($Helper) { $javaArgs += 'helper' }

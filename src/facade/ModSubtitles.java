@@ -91,11 +91,19 @@ public final class ModSubtitles {
     if (b != null) b.send("SUBSTYLE " + PERCENT[size()] + (names() ? " 1" : " 0") + (band() ? " 1" : " 0"));
   }
 
-  static int gameSounds() {
-    return ModAi.clamp(ModSettings.getInt("audio.game", 100), 0, 100);
+  /**
+   * Remastered: music and sounds; the voices come from the AI helper and have their own volume. In Enhanced and Classic Grace and Trip of 2005 are part of
+   * the game's sound: it has a number of its own there, so that a quiet Remastered evening does not make them silent in the next one.
+   */
+  static String volumeKey() {
+    return ModScene.tonight() ? "audio.game" : "audio.game.2005";
   }
 
-  /** The game's own music and sounds (audio.game). The voices come from the AI helper and have their own volume. */
+  static int gameSounds() {
+    return ModAi.clamp(ModSettings.getInt(volumeKey(), 100), 0, 100);
+  }
+
+  /** The volume of the game itself, see volumeKey(). */
   static void gameVolume() {
     OverlayBridge b = ModUi.bridge;
     if (b != null) b.send("GAMEVOLUME " + gameSounds());

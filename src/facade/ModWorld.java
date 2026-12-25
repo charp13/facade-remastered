@@ -154,7 +154,7 @@ public final class ModWorld {
     PhoneBehavior(int value, String key) {
       this.value = value;
       this.key = key;
-      this.label = ModGame.humanize(key);
+      this.label = value < 0 ? "Stop" : ModGame.humanize(key);
     }
 
     public String toString() {
@@ -182,7 +182,7 @@ public final class ModWorld {
       if (id <= 2) {
         cat = CAT_CHARACTER;
         risk = ModGame.RISK_MODERATE;
-        note = id == 2 ? "Use teleportPlayer (keeps y = 97)" : "Use moveCharacter; ABL staging may walk them back";
+        note = id == 2 ? "Move yourself on the page Player" : "Move them on the page Characters; they may walk back";
       } else if (id >= 3 && id <= 8 || id == 37 || id == 46) {
         cat = CAT_FURNITURE;
         risk = ModGame.RISK_MODERATE;
@@ -192,13 +192,13 @@ public final class ModWorld {
       } else if (id == 10 || id == 11 || id == 47 || id == 48) {
         cat = CAT_INTERACTIVE;
         risk = id == FRONT_DOOR ? ModGame.RISK_RISKY : ModGame.RISK_MODERATE;
-        if (id == 10 || id == 11) note = "Phone behaviours: phoneCall()";
-        if (id == FRONT_DOOR) note = "Use door(open/close)";
+        if (id == 10 || id == 11) note = "It rings with the button below";
+        if (id == FRONT_DOOR) note = "Open and close it with the buttons below";
         if (id == 48) note = "Trip monitors clicks on it";
       } else if (id >= 12 && id <= 22) {
         cat = CAT_DRINK;
         pick = id >= 20;
-        if (id >= 20) note = "Has drink-type model and fill state; see giveDrink";
+        if (id >= 20) note = "To hand it out use Drinks below";
       } else if (id == 33 || id >= 34 && id <= 36 || id >= 38 && id <= 45) {
         cat = CAT_DECOR;
         pick = id >= 38;
@@ -206,7 +206,7 @@ public final class ModWorld {
       } else {
         cat = CAT_PROP;
         pick = true;
-        if (id == 23) note = "Trip's Amb_Eightball picks it up";
+        if (id == 23) note = "Trip likes to pick it up";
       }
       c[id] = new ObjectInfo(id, cat, pick, risk, note);
     }
@@ -820,9 +820,11 @@ public final class ModWorld {
   }
 
   /**
-   * Game-driven drink making via the UserTestWME hook (p1=3, p4=1): creates all three drinks (Trip's own is
-   * a martini), Trip walks to the bar, makes them and offers the player's. alsoGrace also posts it to Grace so
-   * she fetches her glass. Moderate (interrupts the current beat's staging). Experimental.
+   * Trip walks to the bar, makes the drinks and offers the player theirs. In a Remastered evening ModStage runs it, so that
+   * the story knows about it (and Grace always fetches her glass). In the original story it goes through the UserTestWME hook
+   * (p1=3; only Trip has it: in Grace's memory such a WME is never used up and keeps her test behaviour spinning), with "what
+   * will you have?" answered, or he would wait behind the bar for ever. alsoGrace: she fetches her glass from the bar if the
+   * scene does not send her. Moderate (interrupts the current beat's staging). Experimental.
    */
   public static String askTripToMakeDrinks(final int drinkType, final boolean alsoGrace) {
     if (!validDrink(drinkType)) return "Drink type must be 5000..5021";
@@ -835,18 +837,45 @@ public final class ModWorld {
     }
     String live = ModGame.requireLive();
     if (live != null) return live;
+    if (ModScene.tonight()) {
+      if (!ModScene.playing()) return "Not now: the evening is over";
+      ModStage.order(drinkType);
+      return "Trip is asked for drinks (" + drinkName(drinkType) + ")";
+    }
     try {
       WorkingMemory tm = ModGame.charMemory(ModGame.TRIP);
       if (tm == null) return "Trip's memory not found";
-      tm.addWME(new UserTestWME(3, drinkType, drinkType, 1));
-      if (alsoGrace) {
-        WorkingMemory gm = ModGame.charMemory(ModGame.GRACE);
-        if (gm != null) gm.addWME(new UserTestWME(3, drinkType, drinkType, 1));
+      if (ModGame.tension() == 2f) return "Not now: at tension 2 Trip would wait behind the bar for ever. Use 'Give' or 'Place in front of me'";
+      String[] decided = { "AmbInit_Fixdrinkopt()", "Amb_Fixdrinkopt()" };
+      for (int i = 0; i < decided.length; i++) {
+        ModAbl.post(ModGame.TRIP, "SucceedGoal(String)", new Object[] { decided[i] }, 0, false, 5000, "menu");
       }
-      return "Asked Trip to make drinks (" + drinkName(drinkType) + ")" + (alsoGrace ? " and Grace to fetch hers" : "");
+      tm.addWME(new UserTestWME(3, drinkType, drinkType, 1));
+      if (alsoGrace) graceFetches(0, 0);
+      return "Asked Trip to make drinks (" + drinkName(drinkType) + ")" + (alsoGrace ? "; Grace fetches hers" : "");
     } catch (Throwable t) {
       return "Drink request failed: " + t;
     }
+  }
+
+  /** Looks every 2 s, for two minutes, whether her glass stands on the bar; when nobody has taken it twice in a row she is sent to get it. */
+  private static void graceFetches(final int attempt, final int seen) {
+    ModEngine.schedule("Grace's glass", new ModTask() {
+      public String run() {
+        int h = ModNative.holderOf(GRACE_DRINK);
+        if (h == ModGame.GRACE) return "Grace has her glass";
+        if (attempt >= 60) return "Failed: Grace's glass never came to the bar";
+        Point3D p = ModNative.position(GRACE_DRINK);
+        boolean there = h == -1 && p.y > 40f && ModStage.dist(p, new Point3D(BAR_SPOT_X, 0f, BAR_SPOT_Z)) < 90f;
+        if (!there || seen < 2) {
+          graceFetches(attempt + 1, there ? seen + 1 : 0);
+          return null;
+        }
+        ModAbl.post(ModGame.GRACE, "StagingObjectPickup(int, int, int, int)",
+            new Object[] { new Integer(60), new Integer(GRACE_DRINK), new Integer(0), new Integer(0) }, 0, true, 20000, "menu");
+        return "Grace goes to get her glass";
+      }
+    }, 2000);
   }
 
   // ---------------------------------------------------------------- engine effects
@@ -862,6 +891,7 @@ public final class ModWorld {
       });
     }
     try {
+      if (!open && ModScene.tonight()) ModStage.doorShutByGuest(); // or Trip opens it again at once for a guest who waits outside
       ModNative.animEngineInfo(open ? 12 : 13, opener);
       return open ? "Front door opened" : "Front door closed";
     } catch (Throwable t) {
@@ -888,7 +918,7 @@ public final class ModWorld {
     }
   }
 
-  /** setAnimEngineInfo(15) - never used by the game; effect unverified. */
+  /** setAnimEngineInfo(15) - never used by the game: no sound effect and no recorded voice starts any more; music goes on, and so do the voices of the AI. */
   public static String mute(final boolean mute) {
     if (!ModEngine.isWorkerThread()) {
       return ModEngine.enqueue(mute ? "Mute" : "Unmute", new ModTask() {
@@ -900,10 +930,18 @@ public final class ModWorld {
     try {
       ModNative.animEngineInfo(15, mute ? 1 : 0);
       muted = mute;
-      return mute ? "Sounds muted" : "Sounds unmuted";
+      return mute ? "The game's sounds are muted (not the music)" : "The game's sounds are back";
     } catch (Throwable t) {
       return "Mute failed: " + t;
     }
+  }
+
+  /**
+   * The value for "no phone". A click on the answering machine makes the engine play its recorded voice by itself ("No new messages"), unless the
+   * machine is busy: in a Remastered evening it is, with 9, which is nothing at all.
+   */
+  static int phoneOff() {
+    return ModDialogTap.isBlocked() ? 9 : -1;
   }
 
   /** Phone/answering machine behaviour (setAnimEngineInfo 17, value -1..8; see phoneBehaviors()). */
@@ -916,8 +954,18 @@ public final class ModWorld {
         }
       });
     }
+    // 1..8 are recorded voices (Trip's mother, Grace's father, the machine's own message); 0 only rings
+    if (behavior > 0 && ModDialogTap.isBlocked()) return "Not played: the recordings of 2005 stay silent in a Remastered evening";
     try {
-      ModNative.animEngineInfo(17, behavior);
+      ModNative.animEngineInfo(17, behavior == -1 ? phoneOff() : behavior);
+      if (behavior == 0 && ModDialogTap.isBlocked()) {
+        ModEngine.schedule("Phone", new ModTask() { // it has rung four times
+          public String run() {
+            ModNative.animEngineInfo(17, phoneOff());
+            return null;
+          }
+        }, 20000);
+      }
       return "Phone behaviour: " + phoneName(behavior);
     } catch (Throwable t) {
       return "Phone failed: " + t;
@@ -980,26 +1028,24 @@ public final class ModWorld {
   }
 
   /**
-   * Replacement for the missing resetObjectActivation natives: clears Grace's (0) or Trip's (1) copy of the
-   * player-object activations (resetMyCopyOfAllObjectActivations). Moderate: they forget recent pickups.
+   * For a character stuck reaching for something: the game's own StopStaging (ends the current walk or reach) and arms back to
+   * rest. (Clearing the character's copy of the player's clicks, which this did before, frees nobody: it only holds what was
+   * clicked since the game last looked.) Moderate: a scene may send them again.
    */
-  public static String resetActivations(final int charId) {
+  public static String letGo(final int charId) {
     if (!ModGame.validActor(charId)) return "Character must be Grace (0) or Trip (1)";
     if (!ModEngine.isWorkerThread()) {
-      return ModEngine.enqueue("Reset object activations (" + ModGame.charName(charId) + ")", new ModTask() {
+      return ModEngine.enqueue("Stop " + ModGame.charName(charId), new ModTask() {
         public String run() {
-          return resetActivations(charId);
+          return letGo(charId);
         }
       });
     }
     String live = ModGame.requireLive();
     if (live != null) return live;
-    try {
-      ModNative.resetActivationCopy(charId);
-      return "Cleared " + ModGame.charName(charId) + "'s copy of object activations";
-    } catch (Throwable t) {
-      return "Reset activations failed: " + t;
-    }
+    if (ModAbl.post(charId, "StopStaging()", null, 0, false, 3000, "menu") == null) return "Not now: " + ModGame.charName(charId) + " takes no orders";
+    ModAbl.post(charId, "DoLowerArms()", null, 0, false, 4000, "menu");
+    return ModGame.charName(charId) + " stops and lowers the arms";
   }
 
   // ---------------------------------------------------------------- verification

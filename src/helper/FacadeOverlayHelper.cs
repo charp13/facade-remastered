@@ -13,6 +13,7 @@
 
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -367,8 +368,7 @@ namespace FacadeMod
                             IntPtr h = FindOverlay(rest, false);
                             if (h == IntPtr.Zero) { Emit("ERR " + up + " not-found"); return null; }
                             bool on = up == "TOPMOST";
-                            if (!SetWindowPos(h, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER))
+                            if (!Stack(h, on))
                             { Emit("ERR " + up + " failed " + Marshal.GetLastWin32Error()); return null; }
                             bool isTop = (GetWindowLongPtr(h, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0;
                             Emit(isTop == on ? "OK " + up : "ERR " + up + " not-applied");
@@ -612,6 +612,37 @@ namespace FacadeMod
             return mustBeVisible ? IntPtr.Zero : hiddenFound;
         }
 
+        // The menu belongs to the game. on: above everything, as long as one of the two is in front. Off: directly above the game's
+        // window and below whatever covers that; HWND_NOTOPMOST alone would leave the menu in front of the program the player just
+        // turned to. What the menu has opened itself (a question, a list) goes along and stays in front of it.
+        static bool Stack(IntPtr menu, bool on)
+        {
+            List<IntPtr> all = new List<IntPtr>(); // front to back, the menu last
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                if (h != menu && GetWindow(h, GW_OWNER) == menu && IsWindowVisible(h)) all.Add(h);
+                return true;
+            }, IntPtr.Zero);
+            all.Add(menu);
+            IntPtr after = IntPtr.Zero, game = gameHwnd;
+            if (!on && game != IntPtr.Zero && !IsIconic(game))
+            {
+                after = GetWindow(game, GW_HWNDPREV);
+                while (after != IntPtr.Zero && all.Contains(after)) after = GetWindow(after, GW_HWNDPREV);
+                if (after != IntPtr.Zero && (GetWindowLongPtr(after, GWL_EXSTYLE).ToInt64() & WS_EX_TOPMOST) != 0) after = IntPtr.Zero;
+            }
+            bool ok = true;
+            if (after != IntPtr.Zero) // behind a normal window: that alone ends "always on top"
+                foreach (IntPtr h in all) { ok = SetWindowPos(h, after, 0, 0, 0, 0, SwpStack); after = h; }
+            else // the game is the frontmost normal window, or nothing is known about it
+                for (int i = all.Count - 1; i >= 0; i--)
+                {
+                    bool set = SetWindowPos(all[i], on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SwpStack);
+                    if (all[i] == menu) ok = set;
+                }
+            return ok;
+        }
+
         static string TitleOf(IntPtr h)
         {
             // InternalGetWindowText does not send WM_GETTEXT, so a hung target can't block us.
@@ -683,8 +714,9 @@ namespace FacadeMod
         // ---------------------------------------------------------------- hotkey
         static LowLevelKeyboardProc hookProc; // keep delegate alive
         static IntPtr hookHandle = IntPtr.Zero;
-        static bool hookDown, homeDown, pollPrev;
-        static long hookLastEvent = -100000, lastFire = -100000;
+        static bool hookDown, homeDown, pollPrev, homePrev;
+        static long hookLastEvent = -100000, homeLastEvent = -100000, lastFire = -100000;
+        const int RepeatMs = 1200; // a held key repeats at least this often; later it is a new press whose release Windows did not report
 
         [DllImport("user32.dll")] static extern uint MapVirtualKeyW(uint code, uint type);
 
@@ -702,6 +734,7 @@ namespace FacadeMod
             {
                 // prime: discard a stale "pressed since last call" bit and an already-held key
                 pollPrev = (GetAsyncKeyState(hotkeyVk) & 0x8000) != 0;
+                homePrev = (GetAsyncKeyState(SubtitleKey) & 0x8000) != 0;
                 SetTimer(IntPtr.Zero, IntPtr.Zero, 30, IntPtr.Zero);
             }
 
@@ -721,6 +754,7 @@ namespace FacadeMod
                 if (vk == hotkeyVk)
                 {
                     int flags = Marshal.ReadInt32(lParam, 8);
+                    if (Now - hookLastEvent > RepeatMs) hookDown = false;
                     hookLastEvent = Now;
                     if ((flags & LLKHF_UP) == 0)
                     {
@@ -731,7 +765,9 @@ namespace FacadeMod
                 else if (vk == SubtitleKey) // in the game only: subtitles on / off
                 {
                     bool up = (Marshal.ReadInt32(lParam, 8) & LLKHF_UP) != 0;
-                    if (!up && !homeDown && ClassifyForeground() == "game" && !ModifiersDown()) Emit("SUBTITLES");
+                    if (Now - homeLastEvent > RepeatMs) homeDown = false;
+                    homeLastEvent = Now;
+                    if (!up && !homeDown) OnSubtitles();
                     homeDown = !up;
                 }
             }
@@ -746,6 +782,14 @@ namespace FacadeMod
             // Fallback only: if the hook saw this key recently it already handled it.
             if (cur && !pollPrev && Now - hookLastEvent > 250) OnHotkey("poll");
             pollPrev = cur;
+            cur = (GetAsyncKeyState(SubtitleKey) & 0x8001) != 0;
+            if (cur && !homePrev && Now - homeLastEvent > 250) OnSubtitles();
+            homePrev = cur;
+        }
+
+        static void OnSubtitles()
+        {
+            if (ClassifyForeground() == "game" && !ModifiersDown()) Emit("SUBTITLES");
         }
 
         static void OnHotkey(string source)
@@ -780,7 +824,8 @@ namespace FacadeMod
         const int GWL_EXSTYLE = -20;
         const long WS_EX_TOPMOST = 0x8, WS_EX_TOOLWINDOW = 0x80, WS_EX_LAYERED = 0x80000;
         const uint LWA_ALPHA = 0x2;
-        const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOACTIVATE = 0x10, SWP_NOOWNERZORDER = 0x200;
+        const uint SwpStack = 0x1 | 0x2 | 0x10 | 0x200; // NOSIZE, NOMOVE, NOACTIVATE, NOOWNERZORDER
+        const uint GW_HWNDPREV = 3, GW_OWNER = 4;
         static readonly IntPtr HWND_TOPMOST = new IntPtr(-1), HWND_NOTOPMOST = new IntPtr(-2);
         const uint RDW_INVALIDATE = 0x1, RDW_ERASE = 0x4, RDW_ALLCHILDREN = 0x80, RDW_FRAME = 0x400;
         const int SW_RESTORE = 9;
@@ -835,6 +880,7 @@ namespace FacadeMod
         [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr h, out RECT r);
         [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint which);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr SetActiveWindow(IntPtr h);

@@ -60,11 +60,6 @@ public final class ModNative {
     NativeAnimationInterface.miscLittleAction(charId, action, param, seconds);
   }
 
-  public static void resetActivationCopy(int charId) {
-    ModEngine.beforeNativeWrite();
-    NativeAnimationInterface.resetMyCopyOfAllObjectActivations(charId);
-  }
-
   public static void eventLog(String s) {
     ModEngine.beforeNativeWrite();
     NativeAnimationInterface.addEventInfoToLog(s);

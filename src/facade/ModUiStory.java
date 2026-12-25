@@ -20,7 +20,6 @@ final class ModUiStory extends ModUiPage {
   private int kBeat, kStatus, kAbort, kCount, kPrev, kConflict;
   private JComboBox failReason;
   private ModUiKit.Seg affSeg, tensionSeg;
-  private JComboBox actMethod;
   private ModUiKit.Field svName, svValue;
   private ModUiKit.Text svOut;
   private ModUiKit.Table beatTable;
@@ -37,6 +36,7 @@ final class ModUiStory extends ModUiPage {
 
   ModUiStory() {
     super("story", "Story", "Drive the drama manager: beats, affinity, tension, acts and the ending.", ModUiTheme.G_BOOK);
+    oldStory = true;
   }
 
   void build(ModUiKit.Body body) {
@@ -62,29 +62,16 @@ final class ModUiStory extends ModUiPage {
       void run() {
         ModUi.result(ModStory.succeedBeat());
       }
-    }).tip("Ends the current beat as a success through the drama manager (moderate).")));
+    }).tip("Ends the current beat; it counts as played through, and the next one begins (moderate).")));
     failReason = ModUiKit.combo(ModGame.ABORT_REASON_NAMES);
     ModUiKit.tip(failReason, "Abort reason passed to the drama manager");
     b1.add(dm(ModUiKit.btn("Fail / skip", ModUiKit.K_WARN, ModUiTheme.G_SKIP, new ModUiKit.Act() {
       void run() {
         ModUi.result(ModStory.failBeat(failReason.getSelectedIndex()));
       }
-    }).tip("Aborts the current beat with the selected reason; the drama manager picks the next beat (moderate).")));
+    }).tip("Drops the current beat with the selected reason; the drama manager picks the next one (moderate).")));
     b1.add(dm(failReason));
     c.add(b1);
-    c.add(ModUiKit.caption("Alternative route (beat status WME)"));
-    JPanel b2 = ModUiKit.wrap(6, 6);
-    b2.add(dm(ModUiKit.btn("Mark completed", ModUiTheme.G_CHECK, new ModUiKit.Act() {
-      void run() {
-        ModUi.result(ModStory.skipBeatViaStatus(false, 0));
-      }
-    }).experimental().tip("Sets BeatStatusWME to 'completed' (5). Use if Succeed does not move on.")));
-    b2.add(dm(ModUiKit.btn("Mark aborted", ModUiTheme.G_STOP, new ModUiKit.Act() {
-      void run() {
-        ModUi.result(ModStory.skipBeatViaStatus(true, failReason.getSelectedIndex()));
-      }
-    }).experimental().tip("Sets BeatStatusWME to 'aborted' (6) with the selected reason.")));
-    c.add(b2);
     grid.add(c);
 
     // ---- story values
@@ -110,19 +97,17 @@ final class ModUiStory extends ModUiPage {
     tensionSeg.small();
     v.add(dm(tensionSeg));
     v.add(ModUiKit.caption("Jump to act"));
-    actMethod = ModUiKit.combo(new String[] { "End beat via drama manager", "End beat via beat status" });
     JPanel acts = ModUiKit.wrap(6, 6);
     acts.add(dm(ModUiKit.btn("Act II", ModUiTheme.G_ARROW_R, new ModUiKit.Act() {
       void run() {
-        ModUi.result(ModStory.jumpToAct(2, actMethod.getSelectedIndex()));
+        ModUi.result(ModStory.jumpToAct(2));
       }
     }).tip("Tension 2 + picks a side if affinity is neutral, then ends the current beat.")));
     acts.add(dm(ModUiKit.btn("Act III (crisis)", ModUiTheme.G_ARROW_R, new ModUiKit.Act() {
       void run() {
-        ModUi.result(ModStory.jumpToAct(3, actMethod.getSelectedIndex()));
+        ModUi.result(ModStory.jumpToAct(3));
       }
     }).tip("Tension 3 + picks a side if affinity is neutral, then ends the current beat.")));
-    acts.add(dm(actMethod));
     v.add(acts);
     v.add(ModUiKit.caption("Any story value (StoryMemory)"));
     svName = ModUiKit.field(180, "WME class", "TensionStoryValueWME");
@@ -228,13 +213,14 @@ final class ModUiStory extends ModUiPage {
     fb.add(forceTimeout);
     fb.add(forceBtn);
     bc.add(fb);
+    if (ModScene.tonight()) rests(forceBtn, OLD_STORY);
     body.add(bc);
 
     // ---- end
     ModUiKit.Card end = new ModUiKit.Card("End the story", ModUiTheme.G_STOP);
     end.badge(ModUiKit.risk(ModGame.RISK_RISKY));
-    end.note("Terminates the drama immediately (the characters stop; you can still save the stageplay). For a real "
-        + "ending use the Therapy & Endings page.");
+    end.note("Drops the current beat and all that would follow: Grace and Trip stay where they are and say nothing more. "
+        + "You can still save the stageplay. For a real ending use the Therapy & Endings page.");
     JPanel endRow = ModUiKit.line(8);
     endRow.add(ModUiKit.filler(), ModUiKit.LineLayout.GROW);
     end.add(endRow);
@@ -265,7 +251,7 @@ final class ModUiStory extends ModUiPage {
     ModUiKit.tip(beatInfo, ModBeatText.describe(b.name));
     beatInfo.text(b.id + " " + ModBeatText.title(b.name) + ": " + (b.forceable ? "can be forced (" + b.forceNote + ")" : b.forceNote));
     beatInfo.fg(b.forceable ? ModUiTheme.TEXT : ModUiTheme.TEXT_DIM);
-    forceBtn.setEnabled(b.forceable && s.dmReady);
+    forceBtn.setEnabled(b.forceable && s.dmReady && !ModScene.tonight());
   }
 
   private static Color statusColor(String st) {
@@ -305,14 +291,14 @@ final class ModUiStory extends ModUiPage {
     }
     beatsShown = (ModStory.BeatInfo[]) keep.toArray(new ModStory.BeatInfo[keep.size()]);
     if (beatModel.setRows(rows) && selKey != null) ModUiKit.selectWhere(beatTable, 0, selKey);
-    beatCount.text(s.beats.length == 0 ? (s.dmReady ? "loading..." : "drama manager not running") : beatsShown.length + " of " + s.beats.length);
+    beatCount.text(s.beats.length == 0 ? (ModScene.tonight() ? "none tonight" : s.dmReady ? "loading..." : "drama manager not running") : beatsShown.length + " of " + s.beats.length);
     updateForce();
   }
 
   void refresh(ModSnapshot s) {
     cur.set(kBeat, s.activeBeatId >= 0 ? ModBeatText.title(s.activeBeatName) : "none", s.activeBeatId >= 0 ? ModUiTheme.GREEN : ModUiTheme.TEXT_FAINT);
     cur.set(kBeatId, s.activeBeatId >= 0 ? s.activeBeatId + "  " + s.activeBeatName : "-", ModUiTheme.TEXT_DIM);
-    String about = s.activeBeatId >= 0 ? ModBeatText.describe(s.activeBeatName) : "";
+    String about = ModStory.about(s);
     if (!about.equals(curAbout.getText())) curAbout.setText(about);
     cur.set(kStatus, s.beatStatus < 0 ? "-" : s.beatStatusName, null);
     cur.set(kAbort, s.beatAbortReason < 0 || s.beatStatus != 6 ? "-" : ModGame.abortReasonName(s.beatAbortReason), null);

@@ -5,8 +5,8 @@ import java.util.HashMap;
 import java.util.LinkedList;
 
 /**
- * The mod's single worker thread. ALL native calls and game-state writes run here, never on the
- * Swing EDT. Work items are executed in FIFO order; periodic jobs (snapshot poller, mood lock) and
+ * The mod's worker thread. All native calls and game-state writes of the mod menu run here, never on the
+ * Swing EDT (a Remastered evening has threads of its own: ModScene, ModStage, ModEnding). Work items are executed in FIFO order; periodic jobs (snapshot poller, mood lock) and
  * delayed jobs (verification reads) are interleaved with the FIFO queue.
  *
  * Native writes are throttled (beforeNativeWrite) to at most MAX_WRITES_PER_WINDOW per WINDOW_MS so
@@ -359,12 +359,14 @@ public final class ModEngine {
 
   /**
    * Must be called before every queued native write (ModNative does this). Sleeps when more than
-   * MAX_WRITES_PER_WINDOW writes happened within WINDOW_MS.
+   * MAX_WRITES_PER_WINDOW writes happened within WINDOW_MS. Any thread but the EDT: the engine takes requests from every thread
+   * (a named mutex guards its queue; the game itself writes from Grace's and Trip's), so the scene, stage and ending threads
+   * of a Remastered evening may write directly.
    */
   public static void beforeNativeWrite() {
-    if (!isWorkerThread() && !warnedOffWorker) {
+    if (!warnedOffWorker && Thread.currentThread().getName().startsWith("AWT-EventQueue")) { // it may wait below: never in the menu's thread
       warnedOffWorker = true;
-      ModLog.warn("engine", "Native write issued off the worker thread (" + Thread.currentThread().getName() + ")");
+      ModLog.warn("engine", "Native write issued in the menu's own thread");
     }
     synchronized (THROTTLE_LOCK) {
       long now = System.currentTimeMillis();
@@ -498,7 +500,7 @@ public final class ModEngine {
   public static boolean looksLikeProblem(String text) {
     if (text == null) return false;
     String t = text.toLowerCase();
-    return t.startsWith("refused") || t.indexOf("failed") >= 0 || t.startsWith("scene not live")
+    return t.startsWith("refused") || t.startsWith("not ") || t.indexOf("failed") >= 0 || t.startsWith("scene not live")
         || t.indexOf("not ready") >= 0 || t.indexOf("did not stick") >= 0 || t.indexOf(" not as expected") >= 0
         || t.indexOf("timed out") >= 0 || t.startsWith("no ") || t.indexOf("error") >= 0 || t.indexOf(" yet") >= 0;
   }

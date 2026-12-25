@@ -30,6 +30,7 @@ final class ModUiTherapy extends ModUiPage {
   ModUiTherapy() {
     super("therapy", "Therapy & Endings", "The crisis calculus decides which revelations happen and so which ending you get.",
         ModUiTheme.G_HEART);
+    oldStory = true;
   }
 
   void build(ModUiKit.Body body) {

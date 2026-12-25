@@ -136,13 +136,14 @@ namespace FacadeLauncher {
       // ---- subtitles and sound
       Func<string> subs = delegate { return S.Subtitles ? null : "Subtitles are switched off."; };
       Add("sound", "Subtitles and sound", "What you read and what you hear.", delegate(LauncherSettings s, LauncherSettings d) {
-          s.Subtitles = d.Subtitles; s.SubSize = d.SubSize; s.SubNames = d.SubNames; s.SubBand = d.SubBand; s.Volume = d.Volume; s.GameVolume = d.GameVolume; },
+          s.Subtitles = d.Subtitles; s.SubSize = d.SubSize; s.SubNames = d.SubNames; s.SubBand = d.SubBand; s.Volume = d.Volume; s.GameVolume = d.GameVolume; s.GameVolume2005 = d.GameVolume2005; },
         Rows(Switch("Subtitles", delegate { return "Everything Grace and Trip say, above the typing line."; }, delegate { return S.Subtitles; }, delegate(bool v) { S.Subtitles = v; m.Refresh(); }, null),
           Seg("Size", delegate { return "How large the letters are."; }, delegate { return S.SubSize; }, delegate(string v) { S.SubSize = v; }, subs, "small", "Small", "normal", "Normal", "large", "Large", "huge", "Huge"),
           Switch("Names", delegate { return "Shows who is speaking before each line."; }, delegate { return S.SubNames; }, delegate(bool v) { S.SubNames = v; }, subs),
           Switch("Dark band", delegate { return "A band behind the words, so they are easy to read."; }, delegate { return S.SubBand; }, delegate(bool v) { S.SubBand = v; }, subs)),
         Rows(VoiceVolume(),
-          Slide("Music and sounds", delegate { return "Everything in the game that is not a voice."; }, 0, 100, 5, delegate { return S.GameVolume; }, delegate(int v) { S.GameVolume = v; }, Percent, null)),
+          Slide("Music and sounds", delegate { return S.Mode == Modes.Remaster ? "Everything in the game that is not a voice." : "The whole sound of the game, also the voices recorded in 2005."; }, 0, 100, 5,
+            delegate { return S.Mode == Modes.Remaster ? S.GameVolume : S.GameVolume2005; }, delegate(int v) { if (S.Mode == Modes.Remaster) S.GameVolume = v; else S.GameVolume2005 = v; }, Percent, null)),
         Kit.Here(m.Paths) ? Rows(VoiceModel("breeze", "Acting voices", "Marlowe and Teddy act every line."), Kit.Built(m.Paths, "qwen") || HasVoices("qwen") ? VoiceModel("qwen", "Qwen3 voices", "The same people, plainer, on a smaller model.") : null, VoiceModel("kokoro", "Kokoro voices", "Clear, but without emotions. They run on every PC."), MoreVoices()) : null);
 
       // ---- picture

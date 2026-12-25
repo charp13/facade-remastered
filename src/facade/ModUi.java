@@ -18,6 +18,7 @@ import java.awt.LayoutManager;
 import java.awt.Point;
 import java.awt.Rectangle;
 import java.awt.Toolkit;
+import java.awt.Window;
 import java.awt.event.ActionEvent;
 import java.awt.event.ActionListener;
 import java.awt.event.ComponentAdapter;
@@ -392,11 +393,23 @@ final class ModUi {
     if (frame == null) return;
     if (timer != null) timer.stop();
     if (overlayMode) {
-      frame.setVisible(false);
+      hideFrame();
       if (bridge != null) bridge.focusGame();
     } else {
       frame.setState(Frame.ICONIFIED);
     }
+  }
+
+  /**
+   * Hides the overlay together with what it has opened. A question or a list that Java hides along with the frame
+   * would come back at the next opening: the question with nobody waiting for the answer, and in front of a menu
+   * that does not react until it is answered. Hidden here, a question counts as answered with No.
+   */
+  private static void hideFrame() {
+    MenuSelectionManager.defaultManager().clearSelectedPath();
+    Window[] w = frame.getOwnedWindows();
+    for (int i = 0; i < w.length; i++) if (w[i].isVisible()) w[i].setVisible(false);
+    frame.setVisible(false);
   }
 
   /**
@@ -455,7 +468,7 @@ final class ModUi {
     } else if ("GAMEMIN".equals(type)) {
       gameMinimized = args.startsWith("1");
       if (gameMinimized && isShowing()) {
-        frame.setVisible(false);
+        hideFrame();
         if (timer != null) timer.stop();
         autoHidden = true;
       } else if (!gameMinimized && autoHidden) {
@@ -478,7 +491,8 @@ final class ModUi {
       if ("game window gone".equals(helperState)) {
         // the game is closing: just hide, don't pop up a normal window
         bridge = null;
-        if (frame != null) frame.setVisible(false);
+        if (timer != null) timer.stop();
+        if (frame != null) hideFrame();
         return;
       }
       bridge = null;
@@ -672,6 +686,7 @@ final class ModUi {
 
   /** Yes/No confirmation owned by the overlay (EDT). */
   static boolean confirm(String title, String message) {
+    if (ModDebug.sure) return true;
     try {
       int r = JOptionPane.showConfirmDialog(frame, message, title, JOptionPane.YES_NO_OPTION,
           JOptionPane.WARNING_MESSAGE);
@@ -755,7 +770,7 @@ final class ModUi {
     NavItem(int idx) {
       this.idx = idx;
       setFont(ModUiTheme.FONT);
-      ModUiKit.tip(this, pages[idx].title + " (Ctrl+" + (idx + 1) + ")");
+      ModUiKit.tip(this, pages[idx].title + (idx < 9 ? " (Ctrl+" + (idx + 1) + ")" : ""));
       addMouseListener(new MouseAdapter() {
         public void mouseEntered(MouseEvent e) {
           hover = true;
@@ -974,7 +989,8 @@ final class ModUi {
       chips.add(trip);
       chips.add(tension);
       chips.add(act);
-      chips.add(aff);
+      if (ModScene.tonight()) beat.caption = null;
+      else chips.add(aff); // whose side you are on: a value of the original story
       chips.add(nlu);
       add(chips, BorderLayout.CENTER);
       JPanel tools = ModUiKit.line(2);
@@ -1051,19 +1067,26 @@ final class ModUi {
         if (b.isEnabled() != overlayMode) b.setEnabled(overlayMode);
       }
       phase.set(s.phaseName, ModUiTheme.phaseColor(s.phase), phaseTip(s));
-      if (s.activeBeatId >= 0) {
+      if (ModScene.tonight()) { // the original drama manager rests: its values say nothing about this evening
+        String title = ModUiAi.storyValue("title"), t = ModUiAi.storyValue("tension"), a = ModUiAi.storyValue("act");
+        beat.set(shortBeat(title.equals("-") ? ModScene.stateText() : title), ModUiTheme.ACCENT, "Tonight's story (" + ModScene.stateText() + ")");
+        tension.set(t.equals("-") ? t : t + " / 10", t.equals("-") ? ModUiTheme.TEXT_FAINT : ModUiTheme.AMBER, "Tension of tonight's story (0..10)");
+        act.set("Act " + a, a.equals("-") ? ModUiTheme.TEXT_FAINT : ModUiTheme.BLUE, "Act of tonight's story");
+      } else if (s.activeBeatId >= 0) {
         beat.set(shortBeat(ModBeatText.title(s.activeBeatName)), ModUiTheme.ACCENT,
             "<html><b>" + ModUiKit.esc(ModBeatText.title(s.activeBeatName)) + "</b> (beat " + s.activeBeatId + " "
                 + ModUiKit.esc(s.activeBeatName) + ", " + s.beatStatusName + ")<br>"
                 + ModUiKit.esc(ModBeatText.describe(s.activeBeatName)) + "<br>Beats played: "
                 + (s.beatCount < 0 ? "-" : String.valueOf(s.beatCount)) + "</html>");
       } else {
-        beat.set(s.dmReady ? "between beats" : "-", ModUiTheme.TEXT_FAINT, "No active beat");
+        beat.set(s.dmReady && s.isLive() ? "no scene" : "-", ModUiTheme.TEXT_FAINT, "No scene is running; the page Story says why");
       }
-      if (Float.isNaN(s.tension)) tension.set("-", ModUiTheme.TEXT_FAINT, "Story tension (1..3)");
-      else tension.set(ModGame.fmt(s.tension), tensionColor(s.tension), "Story tension " + s.tensionLabel);
-      act.set(actName(s), Float.isNaN(s.tension) ? ModUiTheme.TEXT_FAINT : ModUiTheme.BLUE,
-          "Story act derived from tension and the beat id");
+      if (!ModScene.tonight()) {
+        if (Float.isNaN(s.tension)) tension.set("-", ModUiTheme.TEXT_FAINT, "Story tension (1..3)");
+        else tension.set(ModGame.fmt(s.tension), tensionColor(s.tension), "Story tension " + s.tensionLabel);
+        act.set(actName(s), Float.isNaN(s.tension) ? ModUiTheme.TEXT_FAINT : ModUiTheme.BLUE,
+            "Story act derived from tension and the beat id");
+      }
       aff.set(s.affinity == Integer.MIN_VALUE ? "-" : s.affinityLabel, affColor(s.affinity),
           "Player affinity: who the player has sided with");
       moodPill(grace, s.mood(0));
@@ -1088,7 +1111,9 @@ final class ModUi {
   static String phaseTip(ModSnapshot s) {
     switch (s.phase) {
       case ModGame.PHASE_LIVE: return "The apartment scene is live: every feature is available.";
-      case ModGame.PHASE_INTRO: return "Intro (beat 0): story values work, engine features unlock when the scene goes live.";
+      case ModGame.PHASE_INTRO: return ModScene.failed() ? "Remastered could not start tonight. Close the game, then try again or choose somebody else in the launcher."
+          : ModScene.tonight() ? "The evening has not begun yet. The rest unlocks when Grace and Trip are ready."
+          : "Intro (beat 0): story values work, engine features unlock when the scene goes live.";
       case ModGame.PHASE_STORY_OVER: return "The story has ended; the scene is still running.";
       default: return "The game is still loading. Features unlock automatically.";
     }

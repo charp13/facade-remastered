@@ -20,6 +20,7 @@ import time
 
 from . import book as bookmod
 from .book import Block
+from .story import stems, tells
 
 log = logging.getLogger("facade-llm")
 
@@ -200,9 +201,23 @@ class Director:
             except (TypeError, ValueError):
                 v["ready"] = 0
             self.view, self.next_used, self.offered = v, False, 0
-            for i in r.get("out") or []:
-                self.st.reveal(str(i).strip("[] "))
+            for i in (str(x).strip("[] ") for x in r.get("out") or []):
+                if self.spoken(i):
+                    self.st.reveal(i)
+                elif i in self.st.ev.secrets and i not in self.st.revealed:
+                    log.info("director: %s is not out, nobody has said it", i)
         return self._run("look", text, schema, done)
+
+    def spoken(self, sid):
+        """Has one of them really said this secret, a while ago at most? A director also marks what it has only planned, and then it could never come out."""
+        s, plain = self.st.ev.secrets.get(sid), (self.st.ev.card.get("plain") or {}).get("secrets") or {}
+        if not s:
+            return False
+        says, last = [], None           # what one of them says without a break is one line
+        for who, t in self.st.recent_lines[-40:]:
+            says, last = says[:-1] + [says[-1] + " " + t] if who == last else says + [t], "" if t.rstrip().endswith("?") else who
+        truth = s["truth"] + " " + (plain.get(sid) or [""])[0]          # in one line, or bit by bit in the last few
+        return any(tells(truth, x) for x in says) or tells(truth, " ".join(t for _, t in self.st.recent_lines[-12:]), 3)
 
     def epilogue(self, script, kind, done):
         n = self.b.name()
@@ -238,9 +253,23 @@ class Director:
         return " ".join(out), ends, forced
 
     def took(self, kind, lines=()):
-        """A turn with the current idea in it was heard. A silent turn plays the idea; after two answers it counts as used as well."""
-        if self.view and self.offered and (kind == "idle" or self.offered >= 2):
+        """A turn with the current idea in it was heard. A silent turn plays the idea, an answer when its lines show it; after two answers it counts as used as well."""
+        if self.view and self.offered and (kind == "idle" or self.offered >= 2 or self.played(lines)):
             self.next_used = True
+
+    def played(self, lines):
+        """Do these lines play the idea?"""
+        idea = stems(self.view["next"]) - stems(self.b.name())
+        n = len(idea & stems(" ".join(lines)))
+        return n >= 3 and n >= 0.4 * len(idea)
+
+    def keep(self):
+        """What took() changes, for back(): the turn was interrupted before most of it was heard."""
+        return self.view, self.next_used
+
+    def back(self, kept):
+        if self.view is kept[0]:
+            self.next_used = kept[1]
 
     def wait(self):
         """Something else happens in this turn: the idea it was offered with is not used up."""
