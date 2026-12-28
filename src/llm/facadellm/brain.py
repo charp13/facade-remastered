@@ -74,14 +74,23 @@ def nice(kind, model):
     return re.sub(r":latest$", "", m.rsplit("/", 1)[-1])
 
 
-def friendly(e):
-    """One sentence for the player."""
+def friendly(e, who="the language model"):
+    """One sentence for the player, without the full stop. who: the writer as the player knows him."""
     t = str(e)
-    if re.search(r"bad_alloc|bad allocation|error loading model|0xc0000409|out of memory|CUDA error|MEM_COMMIT|failed to load", t, re.I):
+    if re.search(r"requires more (?:system )?memory|bad_alloc|bad allocation|error loading model|0xc0000409|out of memory|CUDA error|MEM_COMMIT|failed to load", t, re.I):
         f = free_commit_mb()
         return "not enough free memory for the language model%s. Close other programs and try again" % (
             " (%.1f GB free, about 10 needed)" % (f / 1024.0) if f is not None else "")
-    return t.split("\n")[0][:180]
+    if re.search(r"^timeout$|timed out|TimeoutError", t, re.I):
+        return "%s did not answer in time" % who
+    if re.search(r"wrote no line|broken JSON", t):
+        return "%s answered, but not with lines for Grace and Trip" % who
+    if re.search(r"gaierror|getaddrinfo", t):
+        return "%s could not be reached. This computer seems to be offline" % t.split(" could not")[0]
+    t = re.sub(r" \([A-Za-z]\w+\)", "", t.split("\n")[0])
+    if re.search(r"https? \d{3}|[{}]|\w+Error\b|Errno|WinError|0x[0-9a-f]+|\(code ", t):
+        return "%s stopped with an error (see Status in the launcher)" % who
+    return t[:180]
 
 
 # ------------------------------------------------------------------------------------------------------ model store
@@ -1060,6 +1069,17 @@ def open_backend(cfg, log_dir, progress=lambda s: None):
     return b, cfg
 
 
+def warm_up(backend, messages):
+    """Online the warm-up is only a head start, and a busy service is no reason to stop. For a model on this PC it is the first real work, and a key
+    or a credit does not come back by itself: those are said at once."""
+    try:
+        backend.warm(messages)
+    except Exception as e:
+        if not getattr(backend, "online", False) or getattr(e, "hard", False):
+            raise
+        log.warning("brain: warm-up failed, going on: %s", e)
+
+
 class Brain:
     """One worker thread. submit() cancels whatever runs. post(job, kind, *data) is called from the worker:
         ("ev", parser event) while a turn streams, then exactly one of ("done", result) or ("error", message);
@@ -1107,7 +1127,7 @@ class Brain:
             except Exception as e:
                 b.close()
                 log.warning("brain backend %s: %s", kind, e)
-                why = "%s is not available (%s)." % ("Claude" if kind == "claude" else "DeepSeek", e)
+                why = "%s is not available (%s)." % ("Claude" if kind == "claude" else "DeepSeek", friendly(e, "it"))
         if why:
             self.notice = why + " A local model writes tonight."
             self.progress(self.notice)
@@ -1254,7 +1274,7 @@ class Brain:
 
     def warm(self, messages):
         if self.backend:
-            self.backend.warm(messages)
+            warm_up(self.backend, messages)
 
     def close(self):
         self.closed = True

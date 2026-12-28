@@ -1,5 +1,17 @@
 # Changes
 
+## 1.0.4
+
+A bug fixing release for writers that are slow, busy or broken. (There was no public 1.0.3.)
+
+- DeepSeek: an evening no longer ends with "timeout" before it has begun when DeepSeek is busy. The game waits up to a minute and a half for the first
+  lines, and says so. Before, it gave up after ten seconds.
+- When Claude or DeepSeek does not answer during an evening, a line on the picture says so after 8 seconds, and after about 30 seconds you are asked who should write on.
+- When Remastered cannot start, the reason is a plain sentence ("DeepSeek is overloaded right now"), not a technical word.
+- When you interrupt Grace and Trip, the next answer no longer waits for the one you interrupted.
+- When you choose another writer during an evening and that one cannot start, it no longer keeps the memory of the graphics card.
+- When the drama manager does not answer any more, tonight's story card really takes over, so the evening still comes to its end.
+
 ## 1.0.2
 
 A bug fixing release.

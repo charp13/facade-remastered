@@ -242,7 +242,7 @@ public final class ModScene {
         fail(engineState.startsWith("error: ") ? engineState.substring(7) : engineState);
         return;
       }
-      if (playerName.length() > 0 && now - nameAt > (fresh ? 420000 : 180000)) { // a new story is written first
+      if (playerName.length() > 0 && now - nameAt > (fresh ? 480000 : 300000)) { // a new story is written first; a busy online writer takes its time
         fail("it took too long to start");
         return;
       }
@@ -252,7 +252,8 @@ public final class ModScene {
           fail(engineState);
         } else if (now - lastNotice > 4000 && now - nameAt > 5000) {
           lastNotice = now;
-          ModSubtitles.notice(loading.startsWith("writing") ? "Tonight's story is being written. This takes a moment..." : "Grace and Trip are getting ready...", 4500);
+          ModSubtitles.notice(loading.startsWith("waiting for ") ? loading.substring(12) + " is slow to answer right now. Still waiting..."
+              : loading.startsWith("writing") ? "Tonight's story is being written. This takes a moment..." : "Grace and Trip are getting ready...", 4500);
         }
         return;
       }

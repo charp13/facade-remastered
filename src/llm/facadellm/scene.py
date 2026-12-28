@@ -281,6 +281,8 @@ class SceneEngine:
         self.last_say = 0.0
         self.pos = {"zone": "outside", "near": "none", "looking": "away"}
         self.cool = {}
+        self.silent_since, self.owing = None, None      # an online writer owes an answer since then; the turn and the job
+        self.patient = False        # the player has decided to wait for a slow one
         self.fails = self.down = 0  # turns without a line; real errors of the writer in a row
         self.stuck, self.stuck_at, self.owed = False, 0.0, None     # the writer is out: since when, and the turn he owes the guest
         self.choices.clear()
@@ -432,9 +434,7 @@ class SceneEngine:
             self.q.put(("call", lambda: self._booted(bid, st, system, brief, drama, own, why, notes)))
         except Exception as e:
             log.exception("scene boot")
-            msg = brainmod.friendly(e)
-            if getattr(e, "hard", False):
-                msg += ". Choose another writer in the launcher"
+            msg = brainmod.friendly(e, brainmod.nice(*brainmod.writes(self.cfg())) if isinstance(e, brainmod.BrainError) else "the AI helper")
             self.q.put(("call", lambda: self._boot_failed(bid, msg)))
 
     def _boot_failed(self, bid, msg):
@@ -558,10 +558,10 @@ class SceneEngine:
         """standIn ask: the writer cannot go on. The evening waits, and the guest's last words with it."""
         if not self.ready_sent:
             self._abort_all(100)
-            self._boot_failed(self.boot_id, "%s. Choose another writer in the launcher" % brainmod.friendly(why))
+            self._boot_failed(self.boot_id, brainmod.friendly(why, brainmod.nice(*brainmod.writes(self.brain.cfg))))
             return
         log.warning("scene: the evening waits for a writer: %s", why)
-        self.stuck, self.stuck_at = True, self.clock.now()
+        self.stuck, self.stuck_at, self.silent_since = True, self.clock.now(), None
         if t is self.next:
             self._drop(t)
         elif t and t is self.cur and not spoken:
@@ -573,27 +573,31 @@ class SceneEngine:
     def write_on(self, kind, model):
         """The player has decided who writes from now on."""
         if self.brain.backend is not None and self.brain.backend.alive() and brainmod.writes(self.brain.cfg) == (kind, model):
+            self.patient = True         # "try again": the same short wait would only end in the same question
             self._go_on()
             return
         c, st = brainmod.cfg_for(self.cfg(), kind, model), self.story
         self.send("NOTICE 0 %s" % clean_text("%s is getting ready. This can take a moment." % self.choices.label(kind, model), 200))
 
         def work():
+            b = None
             try:
                 b, cfg = brainmod.open_backend(c, self.log_dir)
                 brief = (localmod.LocalBrief if getattr(b, "small", False) else leanmod.Brief)(self.base, st, self.stage)
-                b.warm([{"role": "system", "content": brief.system()}])
+                brainmod.warm_up(b, [{"role": "system", "content": brief.system()}])
                 return b, cfg, brief, self._director(self.drama_spec, st, brief, (b, cfg))
             except Exception as e:
                 log.warning("scene: %s cannot write: %s", model, e)
-                return str(e) or type(e).__name__
+                if b:
+                    b.close()           # or it keeps the graphics card's memory
+                return brainmod.friendly(e, self.choices.label(kind, model)) or type(e).__name__
 
         def then(x):
             if isinstance(x, str):
                 self.choices.failed(kind, model, x)
                 return
             b, cfg, self.brief, (d, mine, why) = x
-            old, self.brain.backend, self.brain.cfg = self.brain.backend, b, cfg
+            old, self.brain.backend, self.brain.cfg, self.patient = self.brain.backend, b, cfg, False
             self.system = self.brief.system()
             if self.next:
                 self._drop(self.next)
@@ -1187,6 +1191,7 @@ class SceneEngine:
         if not self.caller or self.phase != "main":
             return
         self._interrupt()
+        self.silent_since = None        # nobody waits for the writer now
         self.on_call, self.answerer, self.moment = True, "", ""
         self.caller["left"] = list(self.caller["lines"])
         self.next_at = self.clock.now() + 600
@@ -1492,7 +1497,27 @@ class SceneEngine:
         log.info("scene: turn %d %s <- %s", t.id, t.kind, t.note[max(0, len(t.note) - 700):].replace("\n", " | "))
         self.brain.submit(t.job)
         job = t.job
-        self.later(c["firstSentenceTimeoutMs"] / 1000.0, lambda: self._job_timeout(t, job))
+        self._wait_for(t, job, c)
+
+    def _wait_for(self, t, job, c):
+        """The first sentence of this turn has to be there in time. A slow online writer is announced first."""
+        wait = c["firstSentenceTimeoutMs"] / 1000.0
+        if getattr(self.brain.backend, "online", False):
+            wait = max(wait, c["onlineAnswerTimeoutMs" if self.begun and not self.patient else "onlineFirstSentenceTimeoutMs"] / 1000.0)
+            if t.committed or t.kind in ("greet", "enter") or self.patient or not self.begun:       # somebody waits for it
+                self.owing = t, job
+                if self.silent_since is None:
+                    now = self.silent_since = self.clock.now()
+                    self.later(max(c["slowNoticeMs"], c["firstSentenceTimeoutMs"] / 1.5) / 1000.0, lambda: self._slow(now))
+                    if self.begun:                  # whoever gets no answer types again: that does not start the wait anew
+                        self.later(wait, lambda: self.silent_since == now and self._job_timeout(*self.owing))
+        self.later(wait, lambda: self._job_timeout(t, job))
+
+    def _slow(self, since):
+        if self.silent_since != since or self.stuck or self.phase in ("off", "over"):
+            return
+        who = brainmod.nice(*brainmod.writes(self.brain.cfg))
+        self.send("NOTICE 0 %s is slow to answer right now. Still waiting..." % who if self.ready_sent else "SCENE 0 loading waiting for %s" % who)
 
     def _how_it_ends(self, kind):
         v = self.drama.view
@@ -1516,6 +1541,9 @@ class SceneEngine:
         if t.dead or t.gen_done or t.job is not job or t.utts:
             return
         log.warning("scene: turn %d: no sentence within the limit", t.id)
+        if getattr(self.brain.backend, "online", False):
+            self.down += 1          # asking again would only join the end of the queue: the player decides
+        self.silent_since = None
         self.brain.cancel()
         self._brain_failed(t, "timeout")
 
@@ -1525,6 +1553,10 @@ class SceneEngine:
         t = job.tag
         if t is None or t.dead or t.job is not job:
             return
+        if self.silent_since is not None:
+            if kind != "error" and self.clock.now() - self.silent_since < self.cfg()["onlineAnswerTimeoutMs"] / 1000.0:
+                self.patient = False
+            self.silent_since = None
         if kind == "ev":
             if data[0] == "sentence":
                 self._sentence(t, data[1], data[2], data[3])
@@ -1565,9 +1597,10 @@ class SceneEngine:
         own, gain = [i for i in st.revealed if i not in known], st.push - push
         if t.answers:
             st.guest.struck = False
-        if self.drama.fails >= 4 and self.cfg()["standIn"] == "auto":       # the director is gone for good: the card takes over
+        if self.drama.fails >= 4:       # the director is gone for good: tonight's card gives the steps, also while the player is asked who else could (choices.py)
             self.drama.close()
             self.drama = localmod.CardDirector(None, self.brief, st, st.length, self._seen_endings(st))
+            self.drama.quiet = True
         if self.phase == "main" and not t.end and self.drama.due(st.turns + 1):
             self.drama.look(self._play(), st.turns + 1, st.elapsed)
         if any(leanmod.WARNED.search(u.text) for u in t.utts if u.to == "guest"):
@@ -1745,10 +1778,14 @@ class SceneEngine:
             if (hard or self.down >= 2) and getattr(self.brain.backend, "online", False) and self.cfg()["standIn"] == "ask" and not (t.utts and t is self.cur):
                 self._writer_stopped(t, why, False)
                 return
+        if not self.ready_sent and (self.fails >= 3 or self.down >= 2 and getattr(self.brain.backend, "online", False)):       # not one line so far: there is no evening
+            self._writer_stopped(t, why, False)
+            return
         now = self.clock.now()
         self.retry_at = now + min(12.0, 1.5 * self.fails)
         spoken = bool(t.utts)
-        if t is self.cur and (t.answers or t.end) and not spoken and self.fails <= 2:
+        tries = 2 if why != "timeout" or not getattr(self.brain.backend, "online", False) else 1 if t.end else 0       # after a long wait a word is better than another wait
+        if t is self.cur and (t.answers or t.end) and not spoken and self.fails <= tries:
             log.info("scene: asking again for turn %d", t.id)      # the guest's line must not be lost
             t.dead = t.finished = True
             self.retry_at = 0.0

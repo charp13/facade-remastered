@@ -3201,7 +3201,7 @@ class Questions(unittest.TestCase):
         h.e.handle("SCENE", 0, {"op": "start", "player": "Josh", "gender": "male", "story": "original", "length": "normal", "seed": 5})
         self.assertTrue(h.wait(lambda: any("error" in x for x in h.of("SCENE")), 6))
         self.assertIn("limit of your Claude plan", h.of("SCENE")[-1])
-        self.assertIn("in the launcher", h.of("SCENE")[-1])
+        self.assertIn("plan is reached", h.of("SCENE")[-1])            # where to choose somebody else is added by the game (ModScene.notStarted)
 
     def test_stand_ins_when_wanted(self):
         h = self.host(standIn="auto")
@@ -3348,6 +3348,366 @@ class SmallUnderStrong(unittest.TestCase):
         self.look(d, st, 9.5, ready=0, ending="party")
         self.assertIsNone(d.brief("reply", 9.5, st.guest)[2])
         self.assertEqual("party", d.brief("idle", 12.1, st.guest)[2])
+
+
+class Troubled(FakeBackend):
+    """A writer that can go wrong in the ways real ones do. hang: it never answers, until it is cancelled."""
+    hang, cold, cold_hard, shut = False, "", False, False       # cold: what the warm-up says; shut: somebody has closed it
+
+    def alive(self):
+        return not self.shut
+
+    def close(self):
+        self.shut = True
+
+    def warm(self, m):
+        if self.cold:
+            e = B.BrainError(self.cold)
+            e.hard = self.cold_hard
+            raise e
+
+    def generate(self, messages, spec, opts, register, slot=0):
+        if not self.hang:
+            yield from FakeBackend.generate(self, messages, spec, opts, register, slot)
+            return
+
+        class St:
+            usage, closed = {}, False
+
+            def close(self):
+                self.closed = True
+        st = St()
+        register(st)
+        self.n += 1
+        self.calls.append(messages[-1]["content"])
+        while not st.closed:
+            time.sleep(0.005)
+        raise B.BrainError("closed")
+
+
+class WriterTrouble(unittest.TestCase):
+    """A slow, busy or broken writer: what the player reads and how long nothing happens. The waiting times are a tenth of the real ones or less."""
+    MEMORY = 'http 500: {"error":"model requires more system memory (11.2 GiB) than is available (5.3 GiB)"}'
+    RAW = re.compile(r"IncompleteRead|BadStatusLine|timeout|timed out|https? \d{3}|[{}]|\w+Error\b|gaierror|Errno|the model wrote", re.I)
+
+    def setUp(self):
+        self.h, self.new, self.opened = None, None, []
+        self.old = B.open_backend, CL.load_key, CC.signed_in, B.resolve_model, B.gpu_memory
+        CL.load_key, CC.signed_in = lambda: "k", lambda: True
+
+        def none(name):
+            raise B.BrainError("not installed")
+        B.resolve_model = none
+
+        def opened(cfg, log_dir=None, progress=None):
+            self.opened.append(B.writes(cfg))
+            if isinstance(self.new, Exception):
+                raise self.new
+            return self.new, cfg
+        B.open_backend = opened
+
+    def tearDown(self):
+        if self.h:
+            self.assertEqual([], self.h.problems)
+            self.h.close()
+        B.open_backend, CL.load_key, CC.signed_in, B.resolve_model, B.gpu_memory = self.old
+
+    def make(self, online, **c):
+        self.h = h = Host(not online, **dict({"backend": "deepseek" if online else "auto"}, **c))
+        h.backend = h.brain.backend = Troubled()
+        h.backend.online, h.backend.small = online, not online
+        return h
+
+    def begin(self, h):
+        """Start without waiting for "ready". -> what the game shows when there is no evening, or "" """
+        h.e.handle("SCENE", 0, {"op": "start", "player": "Josh", "gender": "male", "story": "original", "length": "normal", "seed": 5, "content": "mature"})
+        self.assertTrue(h.wait(lambda: any("error" in x or x.endswith("ready") for x in h.of("SCENE")), 12))
+        time.sleep(0.2)             # the game looks every 0.15 s and sees the last word only
+        last = h.of("SCENE")[-1]
+        return last[len("SCENE 0 error "):] if last.startswith("SCENE 0 error") else ""
+
+    def evening(self, online, **c):
+        h = self.make(online, **c).start().enter()
+        self.assertTrue(h.wait(lambda: h.e.next is not None and h.e.next.gen_done and not h.brain.busy(), 8))
+        return h
+
+    def asked(self, h, sec):
+        return h.wait(lambda: h.e.choices.open is not None and h.e.choices.open[0] == "writer", sec)
+
+    # -- before the evening
+    def test_a_model_on_this_pc_that_fails_its_warm_up_is_no_evening(self):
+        """Its warm-up is the first real work: the player reads what is wrong, and the door does not open on two people who cannot speak."""
+        h = self.make(False)
+        h.backend.cold = h.backend.why = self.MEMORY
+        h.backend.fail = 99
+        self.assertIn("not enough free memory", self.begin(h))
+        self.assertEqual("off", h.e.phase)
+
+    def test_a_model_on_this_pc_that_never_brings_the_first_line(self):
+        """Three tries are enough: a sentence, never "restarting it" followed by "ready" without a single line."""
+        h = self.make(False, firstSentenceTimeoutMs=200)
+        h.backend.hang = True
+        said = self.begin(h)
+        self.assertTrue(said, "the game was told that the evening is ready: %s" % h.of("SCENE")[-3:])
+        self.assertNotRegex(said, self.RAW)
+        self.assertNotIn("restarting", said)
+
+    def test_a_busy_online_writer_may_skip_its_warm_up(self):
+        """Online the warm-up is only a head start."""
+        h = self.make(True)
+        h.backend.cold = "DeepSeek did not answer in time"
+        self.assertEqual("", self.begin(h))
+        self.assertTrue(h.e.next.utts)
+
+    def test_no_credit_is_said_before_the_first_turn(self):
+        h = self.make(True)
+        h.backend.cold, h.backend.cold_hard = "the DeepSeek account has no credit left", True
+        h.backend.fail, h.backend.hard, h.backend.why = 99, True, h.backend.cold
+        self.assertIn("no credit left", self.begin(h))
+        self.assertEqual([], h.backend.calls, "nobody was asked for lines")
+
+    def test_no_technical_word_before_the_evening(self):
+        for online, why in ((True, None), (True, 'the model wrote no line: {"text":"no"}'), (True, "DeepSeek could not be reached (gaierror)"), (True, "KeyError: 'choices'"),
+                            (True, "the connection to DeepSeek broke (IncompleteRead)"), (True, "the connection to DeepSeek broke (BadStatusLine)"),
+                            (False, "timed out"), (False, self.MEMORY)):
+            h = self.make(online, firstSentenceTimeoutMs=200, onlineFirstSentenceTimeoutMs=300)
+            if why is None:
+                h.backend.hang = True
+            elif online:
+                h.backend.fail, h.backend.why = 99, why
+            else:
+                h.backend.cold = why
+            said = self.begin(h)
+            h.close()
+            self.h = None
+            with self.subTest(why=why or "no answer at all"):
+                self.assertTrue(said)
+                self.assertNotRegex(said, self.RAW)
+
+    def test_a_mute_online_writer_is_asked_once(self):
+        """One long wait, then a sentence; also when others may take over by themselves: a second and a third wait would outlast the game's patience."""
+        for stand_in in ("ask", "auto"):
+            h = self.make(True, standIn=stand_in, firstSentenceTimeoutMs=200, onlineFirstSentenceTimeoutMs=500)
+            h.backend.hang = True
+            with self.subTest(standIn=stand_in):
+                self.assertIn("did not answer in time", self.begin(h))
+                self.assertEqual(1, h.backend.n)
+            h.close()
+            self.h = None
+
+    # -- how long
+    def test_the_long_wait_is_only_for_online_writers(self):
+        h = self.make(False, firstSentenceTimeoutMs=200, onlineFirstSentenceTimeoutMs=60000)
+        h.backend.hang = True
+        h.e.handle("SCENE", 0, {"op": "start", "player": "Josh", "gender": "male", "story": "original", "length": "normal", "seed": 5})
+        self.assertTrue(h.wait(lambda: h.backend.n >= 2, 4), "a model on this PC keeps its short limit")
+
+    def test_silence_in_the_evening_is_explained_and_ends_in_a_question(self):
+        """The guest has said something and the online writer hangs: a word soon, then the question, without a second long wait."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=4500, onlineAnswerTimeoutMs=3000, slowNoticeMs=800, firstSentenceTimeoutMs=1200)
+        h.backend.hang, n = True, len(h.of("NOTICE"))
+        h.ev("say", text="do you still paint")
+        self.assertTrue(h.wait(lambda: len(h.of("NOTICE")) > n, 1.5), "nothing says that somebody is slow")
+        self.assertNotRegex(h.of("NOTICE")[-1], self.RAW)
+        self.assertTrue(self.asked(h, 3.0), "no question after %s ms" % h.cfg["scene"].get("onlineAnswerTimeoutMs"))
+        self.assertEqual("DeepSeek Flash does not answer. The evening waits for you.", h.of("ASK")[-1][6:].split("|")[0])
+
+    def test_typing_again_does_not_start_the_wait_anew(self):
+        """Somebody who gets no answer types again; each line used to begin the whole wait from the start, so the question never came."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=1500, onlineAnswerTimeoutMs=1500, firstSentenceTimeoutMs=1000)
+        h.backend.hang = True
+        for i in range(8):
+            h.ev("say", text="hello? %d" % i)
+            if self.asked(h, 0.8):
+                break
+        self.assertIsNotNone(h.e.choices.open, "%d lines without an answer, and nobody asks" % (i + 1))
+        self.assertLessEqual(i, 3)
+
+    def test_an_online_writer_gets_longer_for_the_first_line(self):
+        """26 December 2026: DeepSeek needed more than 12 s for its first line, twice, and there was no evening."""
+        h = self.make(True, firstSentenceTimeoutMs=200, onlineFirstSentenceTimeoutMs=4000, slowNoticeMs=300)
+        h.backend.first = 1.0
+        self.assertEqual("", self.begin(h))
+        self.assertEqual(1, h.backend.n, "asked once, not again and again")
+        self.assertIn("SCENE 0 loading waiting for DeepSeek Flash", h.of("SCENE"))
+
+    def test_the_wait_begins_with_each_answer_anew(self):
+        """An answer that came ends the count: a pause of the guest is not the writer's silence."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=3000, onlineAnswerTimeoutMs=1200, slowNoticeMs=60000, firstSentenceTimeoutMs=300)
+        for i in range(2):
+            h.ev("say", text="line number %d" % i)
+            self.assertTrue(h.wait(lambda: h.e.cur.answers and h.e.cur.utts and h.e.cur.gen_done, 4))
+            self.assertIsNone(h.e.silent_since)
+            time.sleep(1.3)
+            h.backend.first = 0.6
+        self.assertEqual([], h.of("ASK"))
+
+    def test_a_steady_typist_gets_the_question_too(self):
+        """Shorter pauses than any wait."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=1500, onlineAnswerTimeoutMs=1500, firstSentenceTimeoutMs=1000)
+        h.backend.hang, t0 = True, time.monotonic()
+        while time.monotonic() - t0 < 4 and h.e.choices.open is None:
+            h.ev("say", text="hello again")
+            time.sleep(0.2)
+        self.assertTrue(self.asked(h, 0.5))
+        self.assertLess(time.monotonic() - t0, 2.6)
+
+    def test_who_tries_again_waits_longer(self):
+        """The writer needs longer than the usual limit: "Try again" gets the answer instead of the same question; and when it hangs again, everything is said again."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=3000, onlineAnswerTimeoutMs=800, slowNoticeMs=400, firstSentenceTimeoutMs=300)
+        h.backend.hang = True
+        h.ev("say", text="do you still paint")
+        self.assertTrue(self.asked(h, 3))
+        h.backend.hang, h.backend.first, asked, said = False, 1.4, len(h.of("ASK")), len(h.of("NOTICE"))
+        h.ev("say", text="1")
+        self.assertTrue(h.wait(lambda: h.e.cur and h.e.cur.answers and h.e.cur.utts, 4))
+        self.assertGreater(len(h.of("NOTICE")), said, "the second wait is announced as well")
+        self.assertEqual([], [x for x in h.of("ASK")[asked:] if "|" in x])
+
+    def test_patience_ends(self):
+        """It is for the writer the player has decided to wait for, and until he is quick again."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=3000, onlineAnswerTimeoutMs=1000, firstSentenceTimeoutMs=300)
+        h.e.call(lambda: setattr(h.e, "patient", True))
+        h.ev("say", text="line number one")
+        self.assertTrue(h.wait(lambda: h.e.cur.answers and h.e.cur.utts, 4))
+        self.assertFalse(h.e.patient)
+        h.e.call(lambda: setattr(h.e, "patient", True))
+        self.new = Troubled()
+        self.new.online = True
+        h.e.call(lambda: h.e.write_on("claude", "claude-opus-5-6"))
+        self.assertTrue(h.wait(lambda: h.brain.backend is self.new, 4))
+        self.assertTrue(h.wait(lambda: not h.e.patient, 1))
+
+    def test_trying_again_in_a_pause_is_not_silent(self):
+        """Nobody has said anything, the writer hangs, the player types 1, and he hangs again."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=3000, onlineAnswerTimeoutMs=800, slowNoticeMs=400, firstSentenceTimeoutMs=300)
+        h.backend.hang = True
+        h.e.call(lambda: h.e._drop(h.e.next))
+        self.assertTrue(self.asked(h, 12))
+        n = len(h.of("NOTICE"))
+        h.ev("say", text="1")
+        self.assertTrue(h.wait(lambda: any("slow to answer" in x for x in h.of("NOTICE")[n:]), 2.5))
+
+    def test_when_others_take_over_a_hanging_writer_costs_one_wait(self):
+        h = self.evening(True, standIn="auto", onlineFirstSentenceTimeoutMs=4000, onlineAnswerTimeoutMs=900, firstSentenceTimeoutMs=300)
+        h.backend.hang = True
+        h.ev("say", text="line number one")
+        self.assertTrue(h.wait(lambda: any(f in v for f in sum(SC.FILLERS.values(), []) for v in h.of("VOICE")), 1.7), "not a word after one full wait")
+
+    def test_a_name_that_comes_late_does_not_shorten_the_wait(self):
+        """"ready" has been said, the game has not begun: the quarrel is written again for the guest's name, by a writer who is slow today."""
+        h = self.make(True, onlineFirstSentenceTimeoutMs=4000, onlineAnswerTimeoutMs=500, firstSentenceTimeoutMs=300).start()
+        h.backend.first, n = 1.2, h.backend.n
+        h.e.handle("SCENE", 0, {"op": "player", "player": "Mary Ann", "gender": "female"})
+        self.assertTrue(h.wait(lambda: h.backend.n > n, 2))
+        self.assertTrue(h.wait(lambda: h.e.next and h.e.next.gen_done and h.e.next.utts, 4))
+        self.assertEqual(n + 1, h.backend.n)
+
+    def test_the_greeting_is_waited_for_with_a_word(self):
+        """The guest has knocked, the door is open, and nobody says anything."""
+        h = self.make(True, onlineFirstSentenceTimeoutMs=4000, onlineAnswerTimeoutMs=2500, slowNoticeMs=300, firstSentenceTimeoutMs=300).start()
+        h.ev("begin")
+        self.assertTrue(h.wait(lambda: h.e.cur and h.e.cur.finished, 8))
+        h.backend.hang = True
+        h.ev("knock")
+        self.assertTrue(h.wait(lambda: any("slow to answer" in x for x in h.of("NOTICE")), 2))
+
+    def test_the_phone_ends_the_wait(self):
+        """The guest picks it up before the answer comes: nobody waits for the writer any more."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=3000, onlineAnswerTimeoutMs=2000, slowNoticeMs=500, firstSentenceTimeoutMs=300)
+        h.backend.hang = True
+        h.ev("say", text="do you still paint")
+        self.assertTrue(h.wait(lambda: h.e.silent_since is not None, 2))
+
+        def pick_up():
+            h.e.caller = {"lines": [], "left": [], "sound": {}, "who": "somebody", "woman": False}
+            h.e._answer_phone()
+        h.e.call(pick_up)
+        self.assertTrue(h.wait(lambda: h.e.silent_since is None, 1))
+        time.sleep(0.6)
+        self.assertEqual([], [x for x in h.of("NOTICE") if "slow to answer" in x])
+
+    def test_a_writer_that_thinks_first_is_not_called_slow(self):
+        """"Claude thinks first" raises the ordinary limit; the word comes later then, and a second try is as long as the first."""
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=4000, onlineAnswerTimeoutMs=1000, slowNoticeMs=300, firstSentenceTimeoutMs=3000)
+        h.backend.first = 1.2
+        h.ev("say", text="do you still paint")
+        self.assertTrue(h.wait(lambda: h.e.cur.answers and h.e.cur.utts, 4))
+        self.assertEqual([], h.of("ASK") + [x for x in h.of("NOTICE") if "slow to answer" in x])
+        h.backend.fail, h.backend.why = 1, "Claude Code did not answer"
+        h.ev("say", text="and what do you paint")
+        self.assertTrue(h.wait(lambda: h.e.cur.answers and h.e.cur.utts and "what do you paint" in h.e.cur.note, 6))
+        self.assertEqual([], h.of("ASK"))
+
+    def test_a_slow_answer_that_comes_is_no_trouble(self):
+        h = self.evening(True, onlineFirstSentenceTimeoutMs=3000, onlineAnswerTimeoutMs=3000, slowNoticeMs=60000, firstSentenceTimeoutMs=300)
+        h.backend.first = 1.0
+        h.ev("say", text="do you still paint")
+        self.assertTrue(h.wait(lambda: h.e.cur.answers and h.e.cur.t_voice is not None, 4))
+        self.assertEqual([], h.of("ASK"))
+
+    # -- a model on this PC breaks in the middle of the evening
+    def broken(self, h):
+        """The program is there and answers nothing useful any more."""
+        h.backend.cold, h.backend.fail, h.backend.why = "http 500: Compute error.", 9999, "http 500: Compute error."
+        h.ev("say", text="are you there")
+
+    def test_a_broken_server_is_really_restarted(self):
+        h = self.evening(False)
+        self.new = Troubled()
+        self.new.small = True
+        self.broken(h)
+        self.assertTrue(h.wait(lambda: h.brain.backend is self.new, 8), "\"restarting it\" was said, and nothing was restarted: %s" % h.of("SCENE")[-4:])
+        h.ev("say", text="and now")
+        self.assertTrue(h.wait(lambda: self.new.calls and "and now" in self.new.calls[-1], 6))
+
+    def test_a_model_that_does_not_come_back_is_a_question(self):
+        h = self.evening(False)
+        self.new = B.BrainError("the model did not load within 240 s")
+        self.broken(h)
+        self.assertTrue(self.asked(h, 14), "fillers for ever: %s" % h.of("SCENE")[-4:])
+        self.assertIn("The evening waits for you.", h.of("ASK")[-1])
+
+    # -- somebody else writes on
+    def test_the_new_writer_on_this_pc_cannot_write(self):
+        """The player hears why, at once, and is asked again; the program that was started is closed."""
+        h = self.evening(True, backend="claude")
+        B.resolve_model = lambda n: {"name": n, "bytes": 1 << 30, "draft_bytes": 0, "kv": 1.0, "ctx": 8192}
+        B.gpu_memory = lambda: (500, 12000)
+        self.new = Troubled()
+        self.new.small, self.new.online, self.new.cold = True, False, self.MEMORY
+        self.new.fail, self.new.why = 99, self.MEMORY
+        h.backend.fail, h.backend.hard, h.backend.why = 99, True, "the limit of your Claude plan is reached"
+        h.ev("say", text="trip, sing something")
+        self.assertTrue(self.asked(h, 6))
+        n = len(h.of("ASK"))
+        h.ev("say", text="3")
+        self.assertTrue(h.wait(lambda: len(h.of("ASK")) >= n + 2 and self.asked(h, 0.01), 5), "no question: %s" % h.of("SCENE")[-3:])
+        self.assertIn("not enough free memory", h.of("ASK")[-1].lower())
+        self.assertTrue(self.new.shut, "it keeps the graphics memory")
+
+    # -- the drama manager
+    def test_the_evening_ends_without_its_drama_manager(self):
+        """It never answers and the player does not answer the question either: tonight's card gives the steps, and the ending."""
+        class Mute(FakeBackend):
+            online = True
+
+            def side(self, *a, **k):
+                raise B.BrainError("DeepSeek did not answer in time")
+        self.new = Mute()
+        h = self.evening(True, backend="claude", drama="deepseek:deepseek-flash")
+
+        def say(t):
+            h.ev("say", text=t)
+            h.wait(lambda: h.e.cur and h.e.cur.answers and t in h.e.cur.note and h.e.cur.finished, 4)
+        for i in range(8):
+            say("line number %d" % i)
+        self.assertIn("drama manager is out", " ".join(h.of("ASK")))
+        h.e.call(lambda: setattr(h.e, "t_enter", h.e.t_enter - 60 * 14))        # a normal evening is over after 12 minutes at the latest
+        for i in range(8, 12):
+            if not h.of("ENDING"):
+                say("line number %d" % i)
+        self.assertTrue(h.wait(lambda: h.of("ENDING"), 6), "nobody ends this evening any more")
 
 
 if __name__ == "__main__":

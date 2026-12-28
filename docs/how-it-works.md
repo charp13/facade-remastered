@@ -74,6 +74,7 @@ util\test\setup\run_window_tests.ps1 -Exe release\Facade-Remastered-Setup.exe -G
 util\test\setup\run_registered_test.ps1 -Exe release\Facade-Remastered-Setup.exe -Game "C:\Program Files (x86)\Facade" -Work C:\FacadeTest2 -Downloads C:\FacadeDownloads     # installs with shortcuts and removes it with the button; not where the mod is installed
 util\test\launcher\run_launcher_tests.ps1 -Exe "build\parts\launcher.exe"
 python src\llm\tools\scene_test.py     # needs numpy
+python src\llm\tools\cloud_test.py     # a slow or busy DeepSeek, played by a server on this PC; no key, no network
 ```
 
 ## Changing a version

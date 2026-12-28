@@ -44,6 +44,9 @@ DEFAULTS = {
         "typingHoldMs": 30000,       # so long nothing new is begun while the guest types
         "lineHoldMs": 8000,          # and so long a line that is ready waits for it
         "firstSentenceTimeoutMs": 12000,
+        "onlineFirstSentenceTimeoutMs": 90000,      # the same for an online writer before the evening: a busy service lets a request wait
+        "onlineAnswerTimeoutMs": 30000,             # and during the evening; then the player is asked
+        "slowNoticeMs": 8000,        # so long the player waits for an online writer without a word
         "slotsFile": "",             # default data/slots.json
         "transcripts": True, "transcriptDir": ""},      # default <mod root>/stageplays
     "options": {},               # ai.opt.* of the settings, as text: book.OPTIONS

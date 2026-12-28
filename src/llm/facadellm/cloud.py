@@ -11,6 +11,7 @@ import http.client
 import json
 import logging
 import os
+import queue
 import re
 import socket
 import ssl
@@ -22,6 +23,12 @@ log = logging.getLogger("facade-llm")
 HOST = "api.deepseek.com"
 HARD = (401, 402, 403)          # key or credit: asking again does not help
 IDLE_S = 45          # a spare connection older than this is not trusted
+CONNECT_S = 10       # reaching api.deepseek.com
+READ_S = 120         # a busy DeepSeek lets a request wait, in silence or with ": keep-alive" comments: whoever asks sets the limit, this is the longest
+STREAM_S = 12        # but once the answer has begun, a silence this long is a stall
+WARM_S = 20          # the warm-up only makes the first turn quicker
+CHECK_S = 10         # the free question whether the key works
+AGAIN = (0.5, 1, 2, 4, 8, 0)      # seconds before a request that was turned away (overloaded, no connection) is sent again
 
 
 def key_file():
@@ -56,23 +63,24 @@ def explain(status, body=""):
             503: "DeepSeek is overloaded right now"}.get(status, "DeepSeek answered with error %s" % status)
 
 
-def _connect(timeout=10):
-    c = http.client.HTTPSConnection(HOST, 443, timeout=timeout, context=ssl.create_default_context())
+def _connect(connect_timeout=CONNECT_S, read_timeout=READ_S):
+    c = http.client.HTTPSConnection(HOST, 443, timeout=connect_timeout, context=ssl.create_default_context())
     c.connect()
+    c.sock.settimeout(read_timeout)
     c.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return c
 
 
 def check_key(key):
-    """(ok, sentence, hard). Free call."""
+    """(ok, sentence, hard). Free call. hard: True = asking again does not help, None = no answer in time, which says nothing about the key."""
     try:
-        c = _connect()
+        c = _connect(read_timeout=CHECK_S)
         c.request("GET", "/user/balance", headers={"Authorization": "Bearer " + key, "Accept": "application/json"})
         r = c.getresponse()
         d = r.read()
         c.close()
     except Exception as e:
-        return False, "DeepSeek could not be reached (%s)" % type(e).__name__, False
+        return False, "DeepSeek could not be reached (%s)" % type(e).__name__, None if isinstance(e, TimeoutError) else False
     if r.status != 200:
         return False, explain(r.status), r.status in HARD
     try:
@@ -83,53 +91,69 @@ def check_key(key):
     return True, "the key works", False
 
 
-class _Sse:
-    """A streaming answer; close() from any thread aborts it (and stops the billing)."""
+class _Call:
+    """One request. Its own thread owns the connection from connecting to closing; everybody else only waits on the queue. (On Windows shutdown()
+    does not wake a blocked recv(), and closing a response that is being read blocks the one who closes.)"""
 
-    def __init__(self, conn, key, body, err):
-        self.conn, self.closed, self.usage = conn, False, {}
-        self.err = err
-        try:
-            conn.request("POST", "/chat/completions", json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                         {"Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + key})
-            self.sock = conn.sock
-            self.resp = conn.getresponse()
-        except (OSError, http.client.HTTPException) as e:
-            conn.close()
-            raise err("DeepSeek could not be reached (%s)" % type(e).__name__)
-        if self.resp.status != 200:
-            msg = re.sub(r"sk-\S+", "sk-...", self.resp.read()[:300].decode("utf-8", "replace").replace(key, "..."))
-            conn.close()
-            log.warning("deepseek: http %d %s", self.resp.status, msg)
-            e = err(explain(self.resp.status))
-            e.status, e.hard = self.resp.status, self.resp.status in HARD
-            raise e
+    def __init__(self, take, key, body, err):
+        self.take, self.key, self.body, self.err = take, key, body, err
+        self.q, self.stop, self.sock, self.usage, self.last = queue.Queue(), threading.Event(), None, {}, None
+        threading.Thread(target=self._run, name="deepseek-call", daemon=True).start()
 
-    def events(self):
-        try:
-            while not self.closed:
-                ln = self.resp.readline()
-                if not ln:
+    closed = property(lambda self: self.stop.is_set())
+
+    def _run(self):
+        for wait in AGAIN:                          # only when DeepSeek has not begun to work on it
+            conn, again, e = None, True, None
+            try:
+                conn, reused = self.take()
+                self.sock = conn.sock
+                if self.closed:
                     return
-                if ln.startswith(b"data:"):
-                    d = ln[5:].strip()
-                    if d == b"[DONE]":
-                        return
-                    yield json.loads(d)
-        except (OSError, http.client.HTTPException, ValueError, AttributeError) as e:
-            if not self.closed:
-                raise self.err("the connection to DeepSeek broke (%s)" % type(e).__name__)
+                conn.request("POST", "/chat/completions", json.dumps(self.body, ensure_ascii=False).encode("utf-8"),
+                             {"Content-Type": "application/json", "Accept": "text/event-stream", "Authorization": "Bearer " + self.key})
+                r = conn.getresponse()
+                again = r.status in (429, 500, 502, 503, 504)
+                if r.status == 200:
+                    for ln in r:
+                        if ln.startswith(b"data:"):
+                            self.q.put(None if ln[5:].strip() == b"[DONE]" else json.loads(ln[5:]))
+                    return self.q.put(None)
+                e = self.err(explain(r.status))
+                e.status, e.hard = r.status, r.status in HARD
+                log.warning("deepseek: http %d", r.status)
+            except Exception as x:                  # a timeout is not asked again: that request is still being worked on, and billed
+                again = conn is None or again and isinstance(x, (ConnectionError, ssl.SSLError))
+                wait = 0.01 if conn and again and reused else wait
+                e = x if conn is None else self.err("DeepSeek did not answer in time" if isinstance(x, TimeoutError) else "the connection to DeepSeek broke (%s)" % type(x).__name__)
+            finally:
+                if conn:
+                    conn.close()
+            self.last = e
+            if not again or not wait or self.stop.wait(wait):
+                return self.q.put(e)
+
+    def events(self, limit):
+        until, gap = time.monotonic() + limit, limit
+        while not self.closed:
+            try:
+                x = self.q.get(timeout=max(0, min(gap, until - time.monotonic())))
+            except queue.Empty:
+                raise self.last or self.err("DeepSeek did not answer in time")
+            if x is None or self.closed:
+                return
+            if isinstance(x, Exception):
+                raise x
+            yield x
+            gap = STREAM_S                          # the answer has begun: from now on silence is a stall
 
     def close(self):
-        self.closed = True
+        """From any thread, never blocks: the caller goes on, DeepSeek sees the line end, the thread tidies up when its read returns."""
+        self.stop.set()
+        self.q.put(None)
         try:
-            if self.sock:
-                self.sock.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
-        try:
-            self.conn.close()
-        except Exception:
+            socket.socket.shutdown(self.sock, socket.SHUT_RDWR)     # SSLSocket.shutdown() would drop the encryption first
+        except (OSError, TypeError):                # already closed, or not connected yet
             pass
 
 
@@ -230,7 +254,9 @@ class DeepSeekBackend:
             raise self._hard("no DeepSeek API key is stored")
         progress("connecting to DeepSeek")
         ok, why, hard = check_key(self.key)
-        if not ok:
+        if not ok and hard is None and self.cfg.get("standIn") != "auto":       # auto: the next best one is quicker than waiting
+            log.warning("deepseek: the key check got no answer in time, going on")      # a wrong key shows with the first request
+        elif not ok:
             raise self._hard(why) if hard else self.err(why)
         self._refill()
 
@@ -271,89 +297,62 @@ class DeepSeekBackend:
                 "temperature": opts.get("temperature", self.cfg.get("cloudTemperature", 1.2)),
                 "max_tokens": max(700, opts.get("max_tokens", 700))}
         t0 = time.monotonic()
-        st = None
-        for attempt in range(3):
-            conn, reused = self._conn()
-            try:
-                st = _Sse(conn, self.key, body, self.err)
-                break
-            except self.err as e:
-                status = getattr(e, "status", 0)
-                if attempt == 2 or (status and status not in (429, 500, 502, 503)):
-                    raise
-                if not reused or status:        # a stale spare connection is simply replaced
-                    time.sleep(0.3 * (attempt + 1))
-        self._refill()
+        st = _Call(self._conn, self.key, body, self.err)
         register(st)
         out, held, any_text = "", None, False
-        for d in st.events():
-            if d.get("usage"):
-                u = d["usage"]
-                st.usage = {"prompt": u.get("prompt_tokens"), "cached": u.get("prompt_cache_hit_tokens"), "out": u.get("completion_tokens")}
-            for ch in d.get("choices") or []:
-                t = (ch.get("delta") or {}).get("content") or ""
-                if ch.get("finish_reason") in ("length", "content_filter"):
-                    st.usage["limit"] = ch["finish_reason"]
-                if not t:
-                    continue
-                any_text = any_text or bool(t.strip())
-                if not turn:
-                    yield t
-                    continue
-                if held is None:
-                    out += t
-                    i = out.find('"reveal"')
-                    if i < 0:
-                        keep = 9                  # the key may be split over two pieces
-                        if len(out) > keep:
-                            yield out[:-keep]
-                            out = out[-keep:]
+        try:
+            for n, d in enumerate(st.events(opts.get("limit", READ_S))):
+                if not n:
+                    self._refill()
+                if d.get("usage"):
+                    u = d["usage"]
+                    st.usage = {"prompt": u.get("prompt_tokens"), "cached": u.get("prompt_cache_hit_tokens"), "out": u.get("completion_tokens")}
+                for ch in d.get("choices") or []:
+                    t = (ch.get("delta") or {}).get("content") or ""
+                    if ch.get("finish_reason") in ("length", "content_filter"):
+                        st.usage["limit"] = ch["finish_reason"]
+                    if not t:
+                        continue
+                    any_text = any_text or bool(t.strip())
+                    if not turn:
+                        yield t
+                        continue
+                    if held is None:
+                        out += t
+                        i = out.find('"reveal"')
+                        if i < 0:
+                            keep = 9                  # the key may be split over two pieces
+                            if len(out) > keep:
+                                yield out[:-keep]
+                                out = out[-keep:]
+                        else:
+                            yield out[:i]
+                            held = out[i:]
                     else:
-                        yield out[:i]
-                        held = out[i:]
+                        held += t
+            if st.closed:
+                return
+            if not any_text:
+                raise self.err("DeepSeek sent an empty answer")
+            if turn:
+                if held is None:                      # cut off inside the lines: the parser copes with that
+                    yield out
                 else:
-                    held += t
-        if st.closed:
-            return
-        if not any_text:
-            raise self.err("DeepSeek sent an empty answer")
-        if turn:
-            if held is None:                      # cut off inside the lines: the parser copes with that
-                yield out
-            else:
-                yield clean_tail(held, schema)
-        if st.usage.get("prompt") is not None:
-            st.usage["ms"] = int(1000 * (time.monotonic() - t0))
-        st.close()
+                    yield clean_tail(held, schema)
+            if st.usage.get("prompt") is not None:
+                st.usage["ms"] = int(1000 * (time.monotonic() - t0))
+        finally:
+            st.close()
 
     def side(self, system, text, schema, limit=45.0, tokens=1400):
         """One answer as a dict, beside the running turn (the director)."""
         from .drama import parse_object
-        open_, out, late = [], [], []
-
-        def stop():                 # a busy server keeps the line open with empty comments, and no single read ever times out
-            late.append(True)
-            for s in open_:
-                s.close()
-        t = threading.Timer(limit, stop)
-        t.daemon = True
-        t.start()
-        try:
-            for x in self.generate([{"role": "system", "content": system}, {"role": "user", "content": text + ("" if schema else "\n(json)")}],
-                                   {"schema": schema} if schema else {}, {"max_tokens": tokens, "temperature": 0.9}, open_.append):
-                out.append(x)
-        except self.err:
-            if not late:
-                raise
-        finally:
-            t.cancel()
-        if late:
-            raise self.err("DeepSeek did not answer in time")
-        return parse_object("".join(out))
+        return parse_object("".join(self.generate([{"role": "system", "content": system}, {"role": "user", "content": text + ("" if schema else "\n(json)")}],
+                                                  {"schema": schema} if schema else {}, {"max_tokens": tokens, "temperature": 0.9, "limit": limit}, lambda s: None)))
 
     def warm(self, messages):
-        """Puts the long system prompt into DeepSeek's prefix cache."""
-        for _ in self.generate(messages + [{"role": "user", "content": 'Reply with the json {"ok":1}'}], {}, {"max_tokens": 700}, lambda s: None):
+        """Puts the long system prompt into DeepSeek's prefix cache. Bounded: a slow warm-up is skipped, not waited for."""
+        for _ in self.generate(messages + [{"role": "user", "content": 'Reply with the json {"ok":1}'}], {}, {"max_tokens": 700, "limit": WARM_S}, lambda s: None):
             pass
 
     def close(self):

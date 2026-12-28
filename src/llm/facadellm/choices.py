@@ -142,7 +142,7 @@ class Choices:
         """The first sentence of the card: what is wrong, in words that say something to a player."""
         t = str(why or "")
         if re.match(r"(?:the limit of|your |there is no|no |Claude Code|the DeepSeek|DeepSeek|the ElevenLabs|ElevenLabs|this ElevenLabs|.*could not be reached|.*not enough free memory|.*graphics memory|.*not installed)", t):
-            return sentence(t)
+            return sentence(brainmod.friendly(t, who))
         return "%s does not answer." % (who[:1].upper() + who[1:])
 
     # -- the three subjects
